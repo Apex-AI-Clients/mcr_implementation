@@ -1,0 +1,158 @@
+import type { ComparisonRow } from '@/lib/printed/compare'
+
+/**
+ * THE rulebook for key figures (the user's root-cause plan, 28 Nov 2026): every rule that decides
+ * which side a printed line is on, whose account it is, and what is never chosen automatically, in
+ * one place, with the hint texts GENERATED from the line's real section and sign. Pure; imports
+ * nothing from the modules that apply it (dictionary.ts, mapping.ts, autoMapping.ts, engine.ts).
+ *
+ *   1. SIDE, by section and sign (Gabby, 24 Nov 2026; the user, 26 Nov 2026):
+ *        assets, positive               → Director loan account (Debit): owed TO the company
+ *        liabilities or equity, positive → Loan account director (Credit): owed BY the company
+ *        a negative amount flips the side
+ *   2. ONE ACCOUNT PER PERSON (Gabby, 25 Nov 2026): a name printed with two or more of its own
+ *      account lines ("Matthew Trow - Drawings", "- Share of Profit", "- Capital Introduced") is one
+ *      account: netted within the person, never across people.
+ *   3. NAMES, matched by name and not by the exact label: the client, the trust, the trustee or
+ *      related company, the directors, the beneficiaries.
+ *   4. NEVER AUTOMATIC: lines naming nobody ("Loan", "Loans 2019", "Owner A Drawings", "Suspense")
+ *      and loans naming someone else. At most a possible line, which staff decide.
+ */
+
+export type LoanSide = 'debit' | 'credit'
+
+export const SIDE_LABEL: Record<LoanSide, string> = {
+  debit: 'Director loan account (Debit)',
+  credit: 'Loan account director (Credit)',
+}
+
+/** Equity sections, read like liabilities (Gabby, 24 Nov 2026). Never an asset section. */
+const EQUITY_SECTION = /\bequity\b|\bcapital\b|\bowners?'?s?'? funds\b|\bshareholders?'?s?'? funds\b|\bmembers?'? funds\b|\btrust funds\b|\bproprietorship\b|\breserves\b/i
+
+/** The balance sheet's credit side: liabilities, or equity; never an asset section. */
+export function onCreditSide(row: Pick<ComparisonRow, 'path'>): boolean {
+  const path = row.path.join(' › ')
+  if (/liabilit/i.test(path)) return true
+  return EQUITY_SECTION.test(path) && !/\basset/i.test(path)
+}
+
+/** The section a line is printed under, as printed ("Current Liabilities", "Equity"). */
+export function sectionOf(row: Pick<ComparisonRow, 'path'>): string {
+  return row.path.filter((p) => p.trim() !== '').at(-1)?.trim() || (onCreditSide(row) ? 'Liabilities' : 'Assets')
+}
+
+/** Rule 1: the side a printed amount is on. Zero is read as printed under its section. */
+export function sideOf(row: Pick<ComparisonRow, 'path'>, printed: number): LoanSide {
+  const credit = onCreditSide(row)
+  if (printed < 0) return credit ? 'debit' : 'credit'
+  return credit ? 'credit' : 'debit'
+}
+
+/** How a printed amount is described: "a negative amount under Current Liabilities". */
+export function printedAs(row: Pick<ComparisonRow, 'path'>, printed: number): string {
+  return `${printed < 0 ? 'a negative amount' : 'a positive amount'} under ${sectionOf(row)}`
+}
+
+/**
+ * The hint for a loan line, generated from its real section and sign: "Printed as a negative amount
+ * under Current Liabilities: owed to the company (Director loan account, Debit)." Never hard-coded.
+ */
+export function sideHint(row: Pick<ComparisonRow, 'path'>, printed: number): string {
+  const side = sideOf(row, printed)
+  return `Printed as ${printedAs(row, printed)}: ${side === 'debit' ? 'owed to the company (Director loan account, Debit)' : 'owed by the company (Loan account director, Credit)'}.`
+}
+
+/** A stored choice on the other side from the one its section and sign say: said beside it, never applied. */
+export function chosenOnOtherSideNote(chosenAs: LoanSide, row: Pick<ComparisonRow, 'path'>, printed: number): string | null {
+  const side = sideOf(row, printed)
+  if (side === chosenAs) return null
+  return `Chosen as ${SIDE_LABEL[chosenAs]}; printed as ${printedAs(row, printed)}, so it counts on ${SIDE_LABEL[side]}.`
+}
+
+// ─── Rule 3: names ────────────────────────────────────────────────────────────
+
+/**
+ * A line naming a director on file (old reader labels.ts classifyLoan): a one-word name needs that
+ * word in the label, a longer name two of its words.
+ */
+export function namesDirector(label: string, directors: readonly string[]): boolean {
+  const words = (s: string) =>
+    s
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, ' ')
+      .replace(/\b(loans?|less|to|from|account|a c|payable|receivable|owing|the)\b/g, ' ')
+      .split(' ')
+      .filter((t) => t.length >= 2)
+  const tokens = words(label)
+  return directors.some((director) => {
+    const name = words(director)
+    if (name.length === 0) return false
+    const shared = name.filter((t) => tokens.includes(t)).length
+    return name.length === 1 ? shared === 1 : shared >= 2
+  })
+}
+
+/** Words a company or trust name shares with any other: never enough to name one. */
+const GENERIC_NAME_WORDS = /\b(pty|ltd|limited|the|and|trust|trustee|family|for|as|atf|co|company|corporation|corp|inc|holdings|group|services)\b/g
+
+/**
+ * A line naming the client, the trust or the trustee company: a one-word name (once "Pty Ltd",
+ * "Family Trust"… are left out) needs that word, a longer name two of its words. "Doyle Family
+ * Trust" is named by "Doyle"; "Example Earthworks & Haulage Pty Ltd" by "Example Earthworks".
+ */
+export function namesParty(label: string, parties: readonly string[]): boolean {
+  const words = (s: string) =>
+    s
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, ' ')
+      .replace(GENERIC_NAME_WORDS, ' ')
+      .replace(/\b(loans?|less|to|from|account|a c|payable|receivable|owing|funds|loaned|lent)\b/g, ' ')
+      .split(' ')
+      .filter((t) => t.length >= 3)
+  const tokens = words(label)
+  return parties.some((party) => {
+    const name = [...new Set(words(party))]
+    if (name.length === 0) return false
+    const shared = name.filter((t) => tokens.includes(t)).length
+    return name.length === 1 ? shared === 1 : shared >= 2
+  })
+}
+
+// ─── Rule 2: one account per person ───────────────────────────────────────────
+
+/** A person's (or company's) own account lines, as Xero prints a trust's or partnership's beneficiary accounts. */
+const PERSON_ACCOUNT =
+  /^(.+?)\s+[-–]\s+(drawings?|share of (?:profits?|loss(?:es)?|profit\s*\/\s*loss)|capital introduced|funds introduced|loans?(?: account)?|current account|distributions?(?: payable)?|beneficiary account)$/i
+
+/** "Matthew Trow - Drawings" → { name: "Matthew Trow", kind: "Drawings" }; null for any other line. */
+export function personAccount(label: string): { name: string; kind: string } | null {
+  const m = PERSON_ACCOUNT.exec(label.trim())
+  if (!m) return null
+  const name = m[1].trim()
+  // "Loan - Drawings", "Total - Drawings": not a name.
+  if (!/[a-z]{2,}/i.test(name) || /^(loans?|total|less|owner|director|directors|shareholders?)$/i.test(name)) return null
+  return { name, kind: m[2].trim() }
+}
+
+export const personKey = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
+
+// ─── Rule 4: never chosen automatically ───────────────────────────────────────
+
+/** A loan with no lender, vehicle or person named: "Loan", "Loans", "Loan 2019", "Loan - 2023", "Other Loan". */
+export const UNNAMED_LOAN = /^(other\s+)?loans?(\s*[-–]?\s*(19|20)\d{2})?$/i
+/** Drawings naming nobody: "Owner A Drawings", "Drawings". */
+const DRAWINGS = /\bdrawings?\b/i
+/** A suspense or clearing account: whatever it holds is not yet anybody's loan. */
+export const SUSPENSE = /\bsuspense\b/i
+
+/**
+ * Why a line is never chosen automatically for a director loan account (staff decide), or null.
+ * `named` says whether the line names the client, a director or another related party.
+ */
+export function neverAutomatic(label: string, named: boolean): string | null {
+  const t = label.trim()
+  if (SUSPENSE.test(t)) return 'A suspense account: what it holds is not yet anybody’s loan.'
+  if (UNNAMED_LOAN.test(t)) return 'A loan naming nobody: no lender, person or vehicle is printed with it.'
+  if (DRAWINGS.test(t) && !personAccount(t) && !named) return 'Drawings naming nobody (money taken out by an owner).'
+  return null
+}

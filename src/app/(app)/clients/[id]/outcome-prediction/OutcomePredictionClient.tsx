@@ -1082,6 +1082,13 @@ function InputPanel(props: InputPanelProps) {
               softMissing={!auto.hasFinancials}
             />
             )}
+            {clientId && auto.directorLoan?.possible && (
+              <PossibleLoanLines
+                clientId={clientId}
+                optional
+                notIdentified={{ message: '', candidates: [], possible: auto.directorLoan.possible.lines, confirmedRowKeys: auto.directorLoan.possible.confirmedRowKeys }}
+              />
+            )}
             <DirectorLoanYears years={auto.directorLoanYears ?? []} notIdentified={Boolean(auto.directorLoan?.notIdentified)} basis={auto.directorLoan?.basis ?? 'gross'} />
           </dl>
         </div>
@@ -3185,7 +3192,8 @@ function DirectorLoanYears({ years, notIdentified, basis }: { years: DirectorLoa
  * answer "Use it" (it joins the confirmed lines) or "Not a loan account" (migration 0062). The prediction
  * waits until they do (mapping.ts, predictionFinancials).
  */
-function PossibleLoanLines({ clientId, notIdentified }: { clientId: string; notIdentified: NonNullable<DirectorLoanInput['notIdentified']> }) {
+/** `optional`: beside a figure from chosen lines, an addition staff may make, never a blocker (neutral, 28 Nov 2026). */
+function PossibleLoanLines({ clientId, notIdentified, optional = false }: { clientId: string; notIdentified: NonNullable<DirectorLoanInput['notIdentified']>; optional?: boolean }) {
   const router = useRouter()
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -3215,7 +3223,7 @@ function PossibleLoanLines({ clientId, notIdentified }: { clientId: string; notI
   return (
     <ul className="mt-2 space-y-1.5" data-testid="possible-loan-lines">
       {(notIdentified.possible ?? []).map((l) => (
-        <li key={l.rowKey} className="rounded-md border border-warning/40 bg-warning/10 px-2.5 py-1.5 text-xs">
+        <li key={l.rowKey} className={cn('rounded-md border px-2.5 py-1.5 text-xs', optional ? 'border-border bg-surface/40' : 'border-warning/40 bg-warning/10')}>
           <p className="text-foreground">
             Possible line: <span className="font-medium">“{l.label}”</span>
             {l.value !== null ? ` $${Math.abs(l.value).toLocaleString('en-AU', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : ''} — use it?

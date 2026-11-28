@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
 import { buildPrintedComparison, type ComparisonDocument } from '../compare'
-import { suggestMapping } from '../dictionary'
+import { suggestMapping, suggestMappingWithRules } from '../dictionary'
 import { loanHistory, mappingConfirmed, predictionFinancials, resolveMeaning, type MappingEntry } from '../mapping'
 import { directorLoanYears } from '@/lib/sbr/directorLoan'
 import { MappingError, saveMapping, type MappingSelection } from '../mappingStore'
@@ -323,14 +323,17 @@ describe('director loan accounts printed under liabilities (the old reader\'s si
     expect(receivable.years.at(-1)!.lines[0]).toMatchObject({
       printed: -130_167.87,
       value: 130_167.87,
-      rule: 'Printed as a negative amount under Current Liabilities: a debit balance, owed to the company.',
+      // Generated from the line's real section and sign (rulebook, 29 Nov 2026).
+      rule: 'Printed as a negative amount under Current Liabilities: owed to the company (Director loan account, Debit).',
+      side: 'debit',
+      note: null,
     })
     const payable = resolveMeaning(c, entries(c, { loan_payable: ['Owner Example Person Funds Introduced'] }), 'loan_payable')
     expect(payable.years.at(-1)).toMatchObject({ value: 40_667.15 })
-    expect(payable.years.at(-1)!.lines[0].rule).toBeNull()
+    expect(payable.years.at(-1)!.lines[0].rule).toBe('Printed as a positive amount under Current Liabilities: owed by the company (Loan account director, Credit).')
   })
 
-  it('suggests unnamed loans printed negative under liabilities as owed to the company, never vehicle finance', () => {
+  it('never chooses a loan naming nobody ("Loan 2019"): a possible line on its side (the user, 28 Nov 2026); never vehicle finance', () => {
     const c = loans(
       r(NCL, 'Loan 2019', 'line', -7_325, -17_654),
       r(NCL, 'Loan 2020', 'line', -21_964, -27_014),
@@ -338,8 +341,13 @@ describe('director loan accounts printed under liabilities (the old reader\'s si
       r(NCL, 'Loan - Mini Excavator', 'line', 82_789, null),
     )
     const s = suggestMapping(c)
-    expect(s.loan_receivable.map((k) => labelOf(c, k))).toEqual(['Loan 2019', 'Loan 2020'])
+    expect(s.loan_receivable).toEqual([])
     expect(s.loan_payable).toEqual([])
+    const offered = suggestMappingWithRules(c).loan_receivable.filter((l) => l.possibleOnly)
+    expect(offered.map((l) => [labelOf(c, l.rowKey), l.rule])).toEqual([
+      ['Loan 2019', 'A loan naming nobody: no lender, person or vehicle is printed with it. Printed as a negative amount under Non-Current Liabilities: owed to the company (Director loan account, Debit).'],
+      ['Loan 2020', 'A loan naming nobody: no lender, person or vehicle is printed with it. Printed as a negative amount under Non-Current Liabilities: owed to the company (Director loan account, Debit).'],
+    ])
     expect(s.cash_loans.map((k) => labelOf(c, k))).toEqual(['Loan - Hino Truck Unexpired Interest', 'Loan - Mini Excavator'])
     // Oldest year first: 17,654 + 27,014, then 7,325 + 21,964.
     expect(resolveMeaning(c, entries(c, { loan_receivable: ['Loan 2019', 'Loan 2020'] }), 'loan_receivable').years.map((y) => y.value)).toEqual([
@@ -381,7 +389,9 @@ describe('director loan accounts printed under liabilities (the old reader\'s si
       label: 'Loan - Director',
       printed: -130_167.87,
       value: 130_167.87,
-      rule: 'Printed as a negative amount: owed TO the company, so it counts on the Director loan account (Debit) side.',
+      rule: 'Printed as a negative amount under Current Liabilities: owed to the company (Director loan account, Debit).',
+      // Chosen as the Credit side: said beside it, never applied (the user, 28 Nov 2026).
+      note: 'Chosen as Loan account director (Credit); printed as a negative amount under Current Liabilities, so it counts on Director loan account (Debit).',
     })
     expect(f.loanPayable).toMatchObject({ amount: 40_667.15 })
   })
@@ -433,7 +443,7 @@ describe('director loan accounts printed under liabilities (the old reader\'s si
       "The confirmed lines aren't on the FY2025 balance sheet. The prediction uses the latest balance sheet (FY2025 balance sheet), which prints “Owner A Drawings”: use it, or say it is not a loan account.",
     )
     expect(f.notIdentified.loanReceivable?.possible).toEqual([
-      { rowKey: expect.any(String), label: 'Owner A Drawings', value: -4_000, hint: 'Money taken out by the owner (printed under Equity)' },
+      { rowKey: expect.any(String), label: 'Owner A Drawings', value: -4_000, hint: 'Printed as a negative amount under Equity: owed to the company (Director loan account, Debit).' },
     ])
     // Staff said "Not a loan account": now $0, with where it was last printed.
     const dismissed = new Set([`loan_receivable|${f.notIdentified.loanReceivable!.possible![0].rowKey}`])

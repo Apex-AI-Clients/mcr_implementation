@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import type { PdfLine } from '@/lib/pdf/pageLines'
 import { buildPrintedComparison, fixSpelling, type ComparisonDocument } from '../compare'
-import { namesDirector, suggestMapping } from '../dictionary'
+import { namesDirector, suggestMapping, suggestMappingWithRules } from '../dictionary'
 import { resolveMeaning, type MappingEntry } from '../mapping'
 import { readStatements, splitAtSecondTitle } from '../readStatements'
 import { verifyStatements } from '../verify'
@@ -28,12 +28,15 @@ const CL = ['Liabilities', 'Current Liabilities']
 const NCL = ['Liabilities', 'Non-Current Liabilities']
 
 describe('loan accounts (old labels.ts isDirectorLoanLabel / classifyLoan, lineCorrections baseKey)', () => {
-  it('year-suffixed unnamed loans are the director\'s: owed to the company under assets, by it under liabilities', () => {
+  it('year-suffixed unnamed loans name nobody: never chosen, offered on the side their section and sign say (the user, 28 Nov 2026)', () => {
     const c = sheet([r(CA, 'Loan 2020', 'line', 14_971), r(CA, 'Loan - 2023', 'line', 43_310), r(NCL, 'Loan 2021', 'line', 5_000)])
     const s = suggestMapping(c)
-    expect(label(c, s.loan_receivable)).toEqual(['Loan 2020', 'Loan - 2023'])
-    expect(label(c, s.loan_payable)).toEqual(['Loan 2021'])
+    expect(s.loan_receivable).toEqual([])
+    expect(s.loan_payable).toEqual([])
     expect(s.cash_loans).toEqual([])
+    const offered = suggestMappingWithRules(c)
+    expect(label(c, offered.loan_receivable.filter((l) => l.possibleOnly).map((l) => l.rowKey))).toEqual(['Loan 2020', 'Loan - 2023'])
+    expect(label(c, offered.loan_payable.filter((l) => l.possibleOnly).map((l) => l.rowKey))).toEqual(['Loan 2021'])
   })
 
   it('a "(Quarantined)" loan and a unitholder loan are related-party loans', () => {

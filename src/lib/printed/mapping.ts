@@ -1,6 +1,7 @@
 import type { CellSource, ComparisonColumn, ComparisonRow, PrintedComparison } from './compare'
 import { KEY_FIGURES, MEANING, MEANINGS, type Meaning } from './meanings'
-import { DRAWINGS_HINT, lineRank, namesDirector, personAccount, personKey, suggestMapping, type RelatedNames } from './dictionary'
+import { lineRank, namesDirector, personAccount, personKey, suggestMapping, type RelatedNames } from './dictionary'
+import { chosenOnOtherSideNote, onCreditSide, sideHint, sideOf, type LoanSide } from '@/lib/keyFigures/rulebook'
 import { SUBTRACTED } from './verify'
 import { comparisonProof, heldMessage } from './proof'
 import { dateText } from '@/lib/dates'
@@ -41,20 +42,16 @@ export interface MappedLine {
   rule: string | null
   /** One person's account (groupPersons): the person's own printed lines it adds up. */
   parts?: MappedLine[]
+  /** Loan lines: the side its section and sign put it on (rulebook rule 1). */
+  side?: LoanSide
+  /** Loan lines chosen as the other side: said beside it, never applied (the user, 28 Nov 2026). */
+  note?: string | null
 }
 
 const LOAN_MEANINGS: Meaning[] = ['loan_receivable', 'loan_payable']
 
-/** The balance sheet's credit side: liabilities, or equity (Gabby, 24 Nov 2026), never an asset section. */
-const EQUITY_SECTION = /\bequity\b|\bcapital\b|\bowners?'?s?'? funds\b|\bshareholders?'?s?'? funds\b|\bmembers?'? funds\b|\btrust funds\b|\bproprietorship\b|\breserves\b/i
-export function onCreditSide(row: ComparisonRow): boolean {
-  const path = row.path.join(' › ')
-  if (/liabilit/i.test(path)) return true
-  return EQUITY_SECTION.test(path) && !/\basset/i.test(path)
-}
-
-/** The section a line is printed under, as printed ("Equity", "Non-current Liabilities"). */
-const sectionName = (row: ComparisonRow) => row.path.filter((p) => p.trim() !== '').at(-1)?.trim() || (onCreditSide(row) ? 'Liabilities' : 'Assets')
+// The side rule is the rulebook's (src/lib/keyFigures/rulebook.ts, 29 Nov 2026).
+export { onCreditSide }
 
 /**
  * A loan account line's amount as the meaning counts it: ONE sign-aware section rule, the same on
@@ -77,19 +74,8 @@ export function readLoanLine(row: ComparisonRow, meaning: Meaning, printed: numb
   if (!LOAN_MEANINGS.includes(meaning)) return { value: printed, rule: null }
   const credit = onCreditSide(row)
   const flip = meaning === 'loan_receivable' ? credit : !credit
-  if (!flip) return { value: printed, rule: null }
-  const section = sectionName(row)
-  return {
-    value: printed === 0 ? 0 : -printed,
-    rule:
-      printed < 0
-        ? credit
-          ? `Printed as a negative amount under ${section}: a debit balance, owed to the company.`
-          : `Printed as a negative amount under ${section}: a credit balance, owed by the company.`
-        : credit
-          ? `Printed as a positive amount under ${section}: owed by the company (Loan account director, Credit).`
-          : `Printed as a positive amount under ${section}: owed to the company (Director loan account, Debit).`,
-  }
+  // The hint is generated from the line's real section and sign (rulebook), never hard-coded.
+  return { value: flip && printed !== 0 ? -printed : printed, rule: sideHint(row, printed) }
 }
 
 export interface MeaningYear {
@@ -136,7 +122,10 @@ export function resolveMeaning(comparison: PrintedComparison, mapping: MappingEn
       const autoRule = entries.find((e) => e.rowKey === r.key)?.autoRule ?? null
       // A section total used as a total (dictionary.ts, assetSectionTotals): its ⓘ says how it is proven.
       const rule = read.rule ?? (autoRule && autoRule.startsWith('From “') ? autoRule : null)
-      return { label: r.label, value: read.value, printed: cell.value as number, source: cell.source, rule }
+      const printed = cell.value as number
+      if (!LOAN_MEANINGS.includes(meaning)) return { label: r.label, value: read.value, printed, source: cell.source, rule }
+      const chosenAs: LoanSide = meaning === 'loan_receivable' ? 'debit' : 'credit'
+      return { label: r.label, value: read.value, printed, source: cell.source, rule, side: sideOf(r, printed), note: chosenOnOtherSideNote(chosenAs, r, printed) }
     })
     return { column, value: lines.length ? lines.reduce((s, l) => s + l.value, 0) : null, lines }
   })
@@ -198,6 +187,8 @@ export interface PredictionFinancials {
   loanReceivable: MappedFigure | null
   /** Owed by the company to a director or related party (funds introduced); 0 when confirmed as not printed. */
   loanPayable: MappedFigure | null
+  /** Beside a Debit figure from chosen lines: lines that may also be owed to the company, offered, never a blocker. */
+  possibleLoanLines: { lines: PossibleLoanLine[]; confirmedRowKeys: string[] }
   /** Inputs that are not identified, and why: never a silent $0. */
   notIdentified: Partial<Record<'loanReceivable' | 'atoDebt', NotIdentified>>
   /** The ATO-related lines (not income tax, not super), added up. Null: not identified or not printed. */
@@ -283,14 +274,10 @@ export function loanSidesAt(comparison: PrintedComparison, mapping: MappingEntry
   const pay = resolveMeaning(comparison, mapping, 'loan_payable')
   const to: MappedLine[] = []
   const by: MappedLine[] = []
-  const moved = (l: MappedLine, toCompany: boolean): MappedLine => ({
-    ...l,
-    value: -l.value,
-    // The section-and-sign rule (readLoanLine) says which side it is on; this is only the fallback.
-    rule: l.rule ?? `${l.printed < 0 ? 'Printed as a negative amount' : 'Printed as a positive amount'}: owed ${toCompany ? 'TO' : 'BY'} the company, so it counts on the ${toCompany ? 'Director loan account (Debit)' : 'Loan account director (Credit)'} side.`,
-  })
-  for (const l of recv.years[index].lines) (l.value >= 0 ? to : by).push(l.value >= 0 ? l : moved(l, false))
-  for (const l of pay.years[index].lines) (l.value >= 0 ? by : to).push(l.value >= 0 ? l : moved(l, true))
+  // The side its section and sign say (readLoanLine; its rule and note say why), whichever meaning it was chosen under.
+  const moved = (l: MappedLine): MappedLine => ({ ...l, value: -l.value })
+  for (const l of recv.years[index].lines) (l.value >= 0 ? to : by).push(l.value >= 0 ? l : moved(l))
+  for (const l of pay.years[index].lines) (l.value >= 0 ? by : to).push(l.value >= 0 ? l : moved(l))
   groupPersons(to, by)
   const sum = (lines: MappedLine[]) => Math.round(lines.reduce((t, l) => t + l.value, 0) * 100) / 100
   const side = (lines: MappedLine[], r: ResolvedMeaning, meaning: Meaning): MappedFigure | null => {
@@ -362,6 +349,7 @@ export function predictionFinancials(
       balanceSheet: { column, label: columnSourceLabel(column) },
       loanReceivable: null,
       loanPayable: null,
+      possibleLoanLines: { lines: [], confirmedRowKeys: [] },
       notIdentified: { loanReceivable: { message, candidates: [] }, atoDebt: { message, candidates: [] } },
       atoDebt: null,
       creditCards: null,
@@ -432,7 +420,7 @@ export function predictionFinancials(
             rowKey: r.key,
             label: r.label.trim(),
             value: typeof r.cells[index].value === 'number' ? (r.cells[index].value as number) : null,
-            hint: DRAWINGS_LINE.test(r.label) ? DRAWINGS_HINT : `Printed under ${r.path.join(' › ') || 'the balance sheet'}`,
+            hint: typeof r.cells[index].value === 'number' ? sideHint(r, r.cells[index].value as number) : `Printed under ${r.path.join(' › ') || 'the balance sheet'}`,
           }))
       : []
   const drawings = possibleLoans.filter((l) => DRAWINGS_LINE.test(l.label))
@@ -449,9 +437,15 @@ export function predictionFinancials(
       note: `Not printed on the ${balanceSheetLabel(column!)}${before ? `; printed in the ${balanceSheetLabel(before.column)} as $${Math.round(before.value!).toLocaleString('en-AU')}` : ''}.`,
     }
   }
-  const waitingOn = [...new Set([...loanCandidates, ...(linesGone ? possibleLoans.map((l) => l.label) : drawings.map((l) => l.label))])]
+  // Possible lines hold the input ONLY when it would otherwise have no value at all (the user, 28 Nov
+  // 2026): beside a figure from chosen lines they are optional additions, never a blocker.
+  const waitingOn = loanReceivable === null ? [...new Set([...loanCandidates, ...(linesGone ? possibleLoans.map((l) => l.label) : drawings.map((l) => l.label))])] : []
   const offered = possibleLoans.filter((l) => waitingOn.includes(l.label))
-  if (column && (loanReceivable === null || waitingOn.length > 0)) {
+  const possibleLoanLines = {
+    lines: loanReceivable !== null ? possibleLoans : [],
+    confirmedRowKeys: mapping.filter((e) => e.meaning === 'loan_receivable' && !e.nonePrinted).map((e) => e.rowKey),
+  }
+  if (column && loanReceivable === null) {
     const lead = recv.status === 'mapped' && recv.years[index!]?.lines.length === 0 ? `The confirmed lines aren't on the ${sheet}.` : recv.status === 'mapped' ? `${sheet.startsWith('the ') ? `T${sheet.slice(1)}` : `The ${sheet}`} also prints a line that may be money owed to the company.` : 'No line is confirmed for money owed to the company.'
     notIdentified.loanReceivable = {
       message:
@@ -477,6 +471,7 @@ export function predictionFinancials(
     confirmed: mappingConfirmed(mapping),
     balanceSheet: column ? { column, label: columnSourceLabel(column) } : null,
     loanReceivable: notIdentified.loanReceivable ? null : loanReceivable,
+    possibleLoanLines,
     // Each loan line on the side its section and sign say, whichever meaning it was chosen under; its ⓘ
     // says why (readLoanLine). The same on the comparison page (headline.ts) and here (28 Nov 2026).
     loanPayable: sides.by,

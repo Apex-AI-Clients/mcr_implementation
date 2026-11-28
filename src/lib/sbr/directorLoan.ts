@@ -37,6 +37,8 @@ export interface DirectorLoanInput {
   info: string | null
   /** Why it is $0 when no line says so ("Not printed on the FY2026 balance sheet; printed in the FY2025 balance sheet as $100."). */
   note?: string | null
+  /** Beside a figure from chosen lines: lines that may also be owed to the company ("Use it?"), never a blocker. */
+  possible?: { lines: NonNullable<NotIdentified['possible']>; confirmedRowKeys: string[] }
 }
 
 const cents = (n: number) => `$${Math.abs(n).toLocaleString('en-AU', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
@@ -65,6 +67,7 @@ export function directorLoanInput(f: PredictionFinancials, basis: DirectorLoanBa
     info,
     // Only when there is one: the input is otherwise exactly as before (figures:proof).
     ...(f.loanReceivable?.note ? { note: f.loanReceivable.note } : {}),
+    ...(f.possibleLoanLines?.lines.length && f.loanReceivable ? { possible: f.possibleLoanLines } : {}),
   }
 }
 
