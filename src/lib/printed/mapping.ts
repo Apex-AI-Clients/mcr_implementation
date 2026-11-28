@@ -179,65 +179,6 @@ export interface NotIdentified {
   possible?: PossibleLoanLine[]
   /** The lines already confirmed for it: "Use it" adds the possible line to these. */
   confirmedRowKeys?: string[]
-  /** Stored loan lines the sign-aware section rule puts on the other side: staff move them (never silently). */
-  conflicts?: LoanSideConflict[]
-}
-
-/**
- * A stored loan choice (staff, rule or AI) that contradicts the ONE sign-aware section rule
- * (readLoanLine; Gabby, 24 Nov 2026): e.g. "Owner A Drawings 44,952.22", printed positive under
- * Equity, stored on the Director loan account (Debit). Flagged to staff, never applied silently
- * (the user, 27 Nov 2026): until staff move it, the prediction waits.
- */
-export interface LoanSideConflict {
-  rowKey: string
-  label: string
-  /** As printed in the latest balance sheet column. */
-  printed: number
-  /** The meaning it is stored under, and the one the rule puts it on. */
-  storedAs: 'loan_receivable' | 'loan_payable'
-  belongsTo: 'loan_receivable' | 'loan_payable'
-  /** Who chose it: a staff member, or 'auto' (the rules or the AI). */
-  chosenBy: string
-  message: string
-}
-
-/** Every stored loan line on the wrong side for its sign and section, in the given balance sheet column. */
-export function loanSideConflicts(comparison: PrintedComparison, mapping: MappingEntry[], index: number | undefined): LoanSideConflict[] {
-  if (index === undefined) return []
-  const rows = new Map(comparison.tables.filter((t) => t.kind === 'balance_sheet').flatMap((t) => t.rows.map((r) => [r.key, r] as const)))
-  const loans = mapping.filter((e) => !e.nonePrinted && LOAN_MEANINGS.includes(e.meaning))
-  // One account per person (groupPersons; Gabby, 25 Nov 2026): a person's own lines are netted, and the
-  // net decides the side, never one line's sign. Such lines are never a conflict.
-  const perPerson = new Map<string, number>()
-  for (const e of loans) {
-    const p = personAccount(rows.get(e.rowKey)?.label ?? '')
-    if (p) perPerson.set(personKey(p.name), (perPerson.get(personKey(p.name)) ?? 0) + 1)
-  }
-  const out: LoanSideConflict[] = []
-  for (const e of loans) {
-    const row = rows.get(e.rowKey)
-    const cell = row?.cells[index]
-    if (!row || !cell?.printed || typeof cell.value !== 'number' || cell.value === 0) continue
-    const person = personAccount(row.label)
-    if (person && (perPerson.get(personKey(person.name)) ?? 0) >= 2) continue
-    const printed = cell.value
-    const credit = onCreditSide(row)
-    const belongsTo = (credit ? printed < 0 : printed > 0) ? 'loan_receivable' : 'loan_payable'
-    if (belongsTo === e.meaning) continue
-    const section = sectionName(row)
-    const how = printed < 0 ? `printed as a negative amount under ${section}` : `printed under ${section}`
-    out.push({
-      rowKey: row.key,
-      label: row.label.trim() || '(no label)',
-      printed,
-      storedAs: e.meaning as LoanSideConflict['storedAs'],
-      belongsTo,
-      chosenBy: e.confirmedBy,
-      message: `“${row.label.trim()}” is ${how}, so it belongs to ${MEANING[belongsTo].label}, not ${MEANING[e.meaning].label} — move it?`,
-    })
-  }
-  return out
 }
 
 /** A line on the latest balance sheet that may be the director loan account (Debit): staff decide. */
@@ -346,7 +287,7 @@ export function loanSidesAt(comparison: PrintedComparison, mapping: MappingEntry
     ...l,
     value: -l.value,
     // The section-and-sign rule (readLoanLine) says which side it is on; this is only the fallback.
-    rule: l.rule ?? `${l.printed < 0 ? 'Printed negative' : 'Printed positive'}, so it is owed ${toCompany ? 'TO' : 'BY'} the company, although it is confirmed as owed ${toCompany ? 'by' : 'to'} it.`,
+    rule: l.rule ?? `${l.printed < 0 ? 'Printed as a negative amount' : 'Printed as a positive amount'}: owed ${toCompany ? 'TO' : 'BY'} the company, so it counts on the ${toCompany ? 'Director loan account (Debit)' : 'Loan account director (Credit)'} side.`,
   })
   for (const l of recv.years[index].lines) (l.value >= 0 ? to : by).push(l.value >= 0 ? l : moved(l, false))
   for (const l of pay.years[index].lines) (l.value >= 0 ? by : to).push(l.value >= 0 ? l : moved(l, true))
@@ -452,7 +393,16 @@ export function predictionFinancials(
       .map((k) => rows.find((row) => row.key === k))
       .filter((row): row is ComparisonRow => !!row && index !== undefined && row.cells[index].printed)
       .map((row) => row.label)
-  const loanCandidates = unmapped([...suggested.loan_receivable, ...suggested.loan_payable])
+  // Only a line that may be owed TO the company holds the Debit input: on the Debit side by its section
+  // and sign in the latest column (readLoanLine), and not one staff said is not a loan account. A named
+  // lender printed on the Credit side ("Loan - Farzana Yen" 5,000 under liabilities) never does: it has
+  // no "Not a loan account" to answer, so it would wait for ever (Aziz Hoque, 28 Nov 2026).
+  const debitSide = (k: string) => {
+    const row = rows.find((x) => x.key === k)
+    const v = row && index !== undefined ? row.cells[index].value : null
+    return !!row && !dismissed.has(`loan_receivable|${k}`) && (typeof v !== 'number' || v === 0 || (onCreditSide(row) ? v < 0 : v > 0))
+  }
+  const loanCandidates = unmapped([...suggested.loan_receivable, ...suggested.loan_payable].filter(debitSide))
   const atoCandidates = unmapped(suggested.ato_debt)
 
   // The loan accounts in the latest column (loanSidesAt).
@@ -502,7 +452,7 @@ export function predictionFinancials(
   const waitingOn = [...new Set([...loanCandidates, ...(linesGone ? possibleLoans.map((l) => l.label) : drawings.map((l) => l.label))])]
   const offered = possibleLoans.filter((l) => waitingOn.includes(l.label))
   if (column && (loanReceivable === null || waitingOn.length > 0)) {
-    const lead = recv.status === 'mapped' && recv.years[index!]?.lines.length === 0 ? `The confirmed lines aren't on the ${sheet}.` : recv.status === 'mapped' ? `The ${sheet} also prints a line that may be money owed to the company.` : 'No line is confirmed for money owed to the company.'
+    const lead = recv.status === 'mapped' && recv.years[index!]?.lines.length === 0 ? `The confirmed lines aren't on the ${sheet}.` : recv.status === 'mapped' ? `${sheet.startsWith('the ') ? `T${sheet.slice(1)}` : `The ${sheet}`} also prints a line that may be money owed to the company.` : 'No line is confirmed for money owed to the company.'
     notIdentified.loanReceivable = {
       message:
         waitingOn.length > 0
@@ -516,16 +466,6 @@ export function predictionFinancials(
   if (!column) {
     notIdentified.loanReceivable = { message: 'No balance sheet has been read yet — upload the financial statements, then choose the line.', candidates: [] }
   }
-  // A stored loan line on the wrong side for its sign and section: never moved silently. The loan
-  // inputs wait until staff move it (the user, 27 Nov 2026).
-  const conflicts = loanSideConflicts(comparison, mapping, index)
-  if (column && conflicts.length > 0) {
-    notIdentified.loanReceivable = {
-      ...(notIdentified.loanReceivable ?? { candidates: [] }),
-      message: conflicts.map((c) => c.message).join(' '),
-      conflicts,
-    }
-  }
   if (column && atoCandidates.length > 0) {
     notIdentified.atoDebt = {
       message: `Not identified — the ${columnSourceLabel(column)} prints ${atoCandidates.map((l) => `“${l}”`).join(', ')}, not mapped to ATO-related debt. Choose the line.`,
@@ -537,8 +477,9 @@ export function predictionFinancials(
     confirmed: mappingConfirmed(mapping),
     balanceSheet: column ? { column, label: columnSourceLabel(column) } : null,
     loanReceivable: notIdentified.loanReceivable ? null : loanReceivable,
-    // A conflicting line waits for staff on both sides: never counted on the side its sign says, silently.
-    loanPayable: conflicts.length > 0 ? null : sides.by,
+    // Each loan line on the side its section and sign say, whichever meaning it was chosen under; its ⓘ
+    // says why (readLoanLine). The same on the comparison page (headline.ts) and here (28 Nov 2026).
+    loanPayable: sides.by,
     notIdentified,
     atoDebt,
     creditCards: figure('credit_cards', { absolute: true }),

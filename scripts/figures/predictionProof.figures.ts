@@ -1,6 +1,6 @@
 import { it, vi } from 'vitest'
 import { createHash } from 'crypto'
-import { existsSync, readFileSync, writeFileSync } from 'fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs'
 import path from 'path'
 import { createClient, type SupabaseClient } from '@supabase/supabase-js'
 import { NextRequest } from 'next/server'
@@ -144,6 +144,33 @@ function lodgementTable<T extends object>(builder: T): T {
 }
 
 const WRITES = new Set(['insert', 'upsert', 'update', 'delete'])
+
+/** The run starts now: a version not yet seen here reads as first seen at the start of the run, as the first load after a deploy records it. */
+const RUN_STARTED = new Date().toISOString()
+
+/** reader_releases with every write blocked: a version with no row reads as released at RUN_STARTED (what a deploy's first load stores). */
+function releasesTable<T extends object>(builder: T): T {
+  const wrap = (b: object): object =>
+    new Proxy(b, {
+      get(t, p) {
+        const value = Reflect.get(t, p)
+        if (p === 'then' && typeof value === 'function') {
+          return (ok: (v: unknown) => unknown, fail?: (e: unknown) => unknown) =>
+            (value as (a: unknown, b?: unknown) => Promise<unknown>).call(
+              t,
+              (r: { data?: unknown; error?: unknown }) => ok(!r.error && r.data === null ? { ...r, data: { first_seen_at: RUN_STARTED } } : r),
+              fail,
+            )
+        }
+        if (typeof value !== 'function') return value
+        return (...args: unknown[]) => {
+          const out = (value as (...a: unknown[]) => unknown).apply(t, args)
+          return out && typeof out === 'object' ? wrap(out) : out
+        }
+      },
+    })
+  return wrap(builder) as T
+}
 const STORAGE_WRITES = new Set(['upload', 'update', 'remove', 'move', 'copy', 'createSignedUploadUrl', 'uploadToSignedUrl'])
 
 function bind<T extends object>(target: T, block: Set<string>): T {
@@ -165,7 +192,12 @@ function readOnly(client: SupabaseClient): SupabaseClient {
   return new Proxy(client, {
     get(t, p) {
       if (p === 'from') {
-        return (table: string) => (table === 'lodgement_analyses' ? lodgementTable(bind(t.from(table), WRITES)) : bind(t.from(table), WRITES))
+        return (table: string) =>
+          table === 'lodgement_analyses'
+            ? lodgementTable(bind(t.from(table), WRITES))
+            : table === 'reader_releases'
+              ? releasesTable(bind(t.from(table), WRITES))
+              : bind(t.from(table), WRITES)
       }
       if (p === 'rpc') {
         return () => {
@@ -244,6 +276,9 @@ it('re-runs every client lodgement analysis and prediction, read-only', async ()
 
   for (const [i, { id }] of (clients ?? []).entries()) {
     const alias = `c${String(i + 1).padStart(2, '0')}`
+    // PROOF_ONLY=c09,c14: only those clients (with PROOF_DUMP, to see what differs).
+    const only = process.env.PROOF_ONLY?.split(',').map((x) => x.trim()).filter(Boolean)
+    if (only?.length && !only.includes(alias)) continue
 
     // The lodgement analysis, as the upload run makes it: the newest activity statement CSV.
     let lodgement: ClientProof['lodgement']
@@ -290,6 +325,11 @@ it('re-runs every client lodgement analysis and prediction, read-only', async ()
       const json = (await res.json()) as Record<string, unknown>
       // The time it ran is the only thing expected to differ.
       delete json.computedAt
+      // PROOF_DUMP=yes: each response as returned, under verified-figures/scratch-cvl/ (gitignored), to diff two runs.
+      if (process.env.PROOF_DUMP === 'yes') {
+        mkdirSync(path.join('verified-figures', 'scratch-cvl', `dump-${label}`), { recursive: true })
+        writeFileSync(path.join('verified-figures', 'scratch-cvl', `dump-${label}`, `${alias}-${open ? 'ungated' : 'gated'}.json`), JSON.stringify(json, null, 1))
+      }
       const p: PredictionProof = { status: res.status, hash: hash(json) }
       if (res.status === 200) {
         p.percent = json.predictedOutcomePercent as number

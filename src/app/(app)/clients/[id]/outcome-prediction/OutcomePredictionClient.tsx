@@ -1062,9 +1062,6 @@ function InputPanel(props: InputPanelProps) {
                     </Link>
                   )}
                 </p>
-                {clientId && (auto.directorLoan.notIdentified.conflicts ?? []).length > 0 && (
-                  <LoanSideConflicts clientId={clientId} conflicts={auto.directorLoan.notIdentified.conflicts!} />
-                )}
                 {clientId && (auto.directorLoan.notIdentified.possible ?? []).length > 0 && (
                   <PossibleLoanLines clientId={clientId} notIdentified={auto.directorLoan.notIdentified} />
                 )}
@@ -3180,52 +3177,6 @@ function DirectorLoanYears({ years, notIdentified, basis }: { years: DirectorLoa
       </ul>
       <p className="mt-1 text-foreground/40">Only the latest balance sheet is used by the prediction; the earlier years are shown for context.</p>
     </div>
-  )
-}
-
-/**
- * A stored loan line on the wrong side for its sign and section (mapping.ts loanSideConflicts): flagged,
- * never moved silently (27 Nov 2026). "Move it" moves that line only; the prediction waits until then.
- */
-function LoanSideConflicts({ clientId, conflicts }: { clientId: string; conflicts: NonNullable<NonNullable<DirectorLoanInput['notIdentified']>['conflicts']> }) {
-  const router = useRouter()
-  const [busy, setBusy] = useState<string | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  async function move(c: (typeof conflicts)[number]) {
-    setBusy(c.rowKey)
-    setError(null)
-    try {
-      const res = await fetch(`/api/admin/clients/${clientId}/line-mapping/move`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ rowKey: c.rowKey, from: c.storedAs, to: c.belongsTo }),
-      })
-      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error ?? 'Could not move the line')
-      router.refresh()
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not move the line')
-    } finally {
-      setBusy(null)
-    }
-  }
-  return (
-    <ul className="mt-2 space-y-1.5" data-testid="loan-side-conflicts">
-      {conflicts.map((c) => (
-        <li key={`${c.storedAs}|${c.rowKey}`} className="rounded-md border border-warning/40 bg-warning/10 px-2.5 py-1.5 text-xs">
-          <p className="text-foreground">{c.message}</p>
-          <p className="text-foreground/60">
-            ${Math.abs(c.printed).toLocaleString('en-AU', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} as printed
-            {c.chosenBy === 'auto' ? ' · chosen automatically' : ` · chosen by ${c.chosenBy}`}
-          </p>
-          <div className="mt-1">
-            <Button size="sm" variant="ghost" loading={busy === c.rowKey} disabled={busy !== null} onClick={() => move(c)}>
-              Move it
-            </Button>
-          </div>
-        </li>
-      ))}
-      {error && <li className="text-xs text-destructive">{error}</li>}
-    </ul>
   )
 }
 

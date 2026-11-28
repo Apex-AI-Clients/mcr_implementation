@@ -2,10 +2,10 @@ import type { PrintedComparison } from './compare'
 import { columnTitle, formatPrinted } from './csv'
 import { periodSourceCsv } from './periodSourceText'
 import { dateTimeText } from '@/lib/dates'
-import { loanSideConflicts, loanSidesAt, resolveMeaning, type MappedLine, type MappingEntry } from './mapping'
+import { loanSidesAt, resolveMeaning, type MappedLine, type MappingEntry } from './mapping'
 import type { Meaning } from './meanings'
 import { comparisonProof } from './proof'
-import { assetSectionTotals, personAccount, personKey, type Suggestions } from './dictionary'
+import { assetSectionTotals, type Suggestions } from './dictionary'
 import { audBalance } from '@/lib/ica/types'
 import type { IcaHeadlineCell } from '@/lib/ica/balanceAt'
 
@@ -47,7 +47,7 @@ export type HeadlineCell =
   /** The year is not proven yet. */
   | { kind: 'held'; reasons: string[] }
   /** Nothing to show: no line, nothing printed that year, or no ATO balance for that date (why). */
-  | { kind: 'blank'; why: string | null; conflict?: boolean }
+  | { kind: 'blank'; why: string | null }
 
 export interface HeadlineRow {
   key: string
@@ -80,16 +80,8 @@ export function headlineRows(comparison: PrintedComparison, mapping: MappingEntr
       status === 'confirmed' ? entries : suggestion.map((rowKey) => ({ meaning, rowKey, label: null, nonePrinted: false, confirmedBy: '', confirmedAt: '', autoRule: sectionRule(rowKey) }))
     return { entries, status, used }
   }
-  // One account per person (mapping.ts groupPersons): when the loan lines include a person's own
-  // account lines, both loan rows come from the per-person sides, as the prediction reads them.
+  // Both loan rows from the per-side reading the prediction uses (mapping.ts loanSidesAt, groupPersons).
   const loanUsed = [...usedFor('loan_receivable').used, ...usedFor('loan_payable').used]
-  const rows = comparison.tables.flatMap((t) => t.rows)
-  const personCounts = new Map<string, number>()
-  for (const e of loanUsed) {
-    const p = personAccount(rows.find((r) => r.key === e.rowKey)?.label ?? '')
-    if (p) personCounts.set(personKey(p.name), (personCounts.get(personKey(p.name)) ?? 0) + 1)
-  }
-  const byPerson = [...personCounts.values()].some((n) => n >= 2)
   return HEADLINE_ROWS.map((row) => {
     if (row.kind === 'ica') {
       const cells = comparison.columns.map((_, i): HeadlineCell => {
@@ -106,14 +98,13 @@ export function headlineRows(comparison: PrintedComparison, mapping: MappingEntr
     const cells = comparison.columns.map((_, i): HeadlineCell => {
       const h = held(i)
       if (h) return h
-      // A stored loan line on the wrong side for its sign and section: no figure on either loan row
-      // until staff move it (never moved silently, 27 Nov 2026).
-      const conflicts = loanRow ? loanSideConflicts(comparison, loanUsed, i) : []
-      if (conflicts.length > 0) return { kind: 'blank', conflict: true, why: `${conflicts.map((c) => c.message).join(' ')} Move it on the Outcome prediction page.` }
-      if (loanRow && byPerson) {
+      // Both loan rows from the two sides as the prediction reads them (loanSidesAt): each line on the side
+      // its section and sign say, whichever meaning it was chosen under (28 Nov 2026: never "Move needed").
+      if (loanRow) {
         const sides = loanSidesAt(comparison, loanUsed, i)
         const side = row.meaning === 'loan_receivable' ? sides.to : sides.by
-        if (!side || (side.lines.length === 0 && resolved.years[i]?.value === null)) return { kind: 'blank', why: null }
+        // No line on this side this year (its lines are all on the other side, or not printed): "—", never $0.
+        if (!side || side.lines.length === 0) return { kind: 'blank', why: null }
         return { kind: 'value', value: side.amount, lines: side.lines }
       }
       const year = resolved.years[i]
@@ -172,7 +163,7 @@ export function headlineCsv(input: { clientName: string; comparison: PrintedComp
     lines.push(
       csvRow(
         r.label,
-        ...r.cells.map((c) => (c.kind === 'value' ? formatPrinted(c.value) : c.kind === 'ica' ? audBalance(Math.round(c.cell.value * 100)) : c.kind === 'held' ? BEING_PREPARED : c.kind === 'blank' && c.conflict ? 'Move needed' : '')),
+        ...r.cells.map((c) => (c.kind === 'value' ? formatPrinted(c.value) : c.kind === 'ica' ? audBalance(Math.round(c.cell.value * 100)) : c.kind === 'held' ? BEING_PREPARED : '')),
         note,
       ),
     )
@@ -201,7 +192,7 @@ export function headlineCardsCsv(input: { clientName: string; comparison: Printe
     const state = r.status === 'suggested' ? 'Suggested line, not confirmed yet' : r.status === 'not_found' ? 'No printed line matched' : r.notPrinted ? 'Not printed' : ''
     lines.push('', csvRow(r.label.toUpperCase(), r.meaning ? (printed.length ? `From ${printed.map((l) => `“${l}”`).join(', ')}` : '') : "The ATO's own balance at each period's end (verified ATO account)", state))
     r.cells.forEach((c, i) => {
-      const value = c.kind === 'value' ? formatPrinted(c.value) : c.kind === 'ica' ? audBalance(Math.round(c.cell.value * 100)) : c.kind === 'held' ? BEING_PREPARED : c.kind === 'blank' && c.conflict ? 'Move needed' : ''
+      const value = c.kind === 'value' ? formatPrinted(c.value) : c.kind === 'ica' ? audBalance(Math.round(c.cell.value * 100)) : c.kind === 'held' ? BEING_PREPARED : ''
       lines.push(csvRow(`${heads[i].title} (${heads[i].period})`, value, c.kind === 'value' && c.note ? c.note : ''))
     })
   }

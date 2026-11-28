@@ -258,16 +258,24 @@ export function assetSectionTotals(bs: ComparisonRow[], columns: number): { curr
     const sum = sectionTotals.reduce((s, r) => s + (cents(r.cells[i].value) ?? 0), 0)
     // Bank printed as its own section beside Current Assets (Xero): current assets are both
     // (Gabby, 25 Nov 2026: FY2026 18,326.75 + 26,925.93 = 45,252.68), never "Total Current Assets" alone.
-    const proven = allKnown && cur.length >= 1 && non.length === 1 && sum === cents(total.cells[i].value)
+    // Several non-current sections too ("Fixed Assets" and "Non-current Assets", Aziz Hoque, 28 Nov 2026):
+    // added up, when every section together adds up exactly to the printed Total Assets.
+    const proven = allKnown && cur.length >= 1 && non.length >= 1 && sum === cents(total.cells[i].value)
     if (proven) {
       const names = (rows: ComparisonRow[]) => rows.map((r) => `“${r.label.trim()}”`).join(' and ')
-      const one = cur.length === 1
+      const one = cur.length === 1 && non.length === 1
       const curRule = one
         ? `From ${names(cur)} and ${names(non)}, which add up to the printed Total Assets.`
-        : `From ${names(cur)}, added up: with ${names(non)} they add up to the printed Total Assets.`
-      const nonRule = one ? curRule : `From ${names(non)}: with ${names(cur)} it adds up to the printed Total Assets.`
+        : cur.length > 1
+          ? `From ${names(cur)}, added up: with ${names(non)} they add up to the printed Total Assets.`
+          : `From ${names(cur)}: with ${names(non)} it adds up to the printed Total Assets.`
+      const nonRule = one
+        ? curRule
+        : non.length > 1
+          ? `From ${names(non)}, added up: with ${names(cur)} they add up to the printed Total Assets.`
+          : `From ${names(non)}: with ${names(cur)} it adds up to the printed Total Assets.`
       for (const r of cur) add(current, { rowKey: r.key, rule: curRule, possible: false })
-      add(nonCurrent, { rowKey: non[0].key, rule: nonRule, possible: false })
+      for (const r of non) add(nonCurrent, { rowKey: r.key, rule: nonRule, possible: false })
     } else {
       const why = 'An asset section total; its sections do not add up exactly to the printed Total Assets (or are not clearly current or non-current), so it is not used on its own.'
       for (const r of cur) add(current, { rowKey: r.key, rule: why, possible: true })
@@ -335,10 +343,14 @@ export function bestPerLayout(rows: ComparisonRow[], rules: RegExp[], columns: n
   return chosen.map((r) => r.key)
 }
 
-export function suggestMapping(comparison: PrintedComparison, names: RelatedNames = {}): Suggestions {
+export function suggestMapping(comparison: PrintedComparison, names: RelatedNames = {}, { unknownPersons = true }: { unknownPersons?: boolean } = {}): Suggestions {
   const detailed = suggestMappingWithRules(comparison, names)
-  // Lines offered only (possibleOnly) are never a suggestion: staff choose them (autoMapping.ts).
-  return Object.fromEntries(Object.entries(detailed).map(([m, lines]) => [m, lines.filter((l) => !l.possibleOnly).map((l) => l.rowKey)])) as Suggestions
+  // Lines offered only (possibleOnly) are never a suggestion: staff choose them (autoMapping.ts). Loans
+  // naming someone who is not the client or a director: "Possible line — use it?" only, never a figure
+  // on the comparison page (unknownPersons false; Aziz Hoque, 28 Nov 2026).
+  return Object.fromEntries(
+    Object.entries(detailed).map(([m, lines]) => [m, lines.filter((l) => !l.possibleOnly && (unknownPersons || !l.unknownPerson)).map((l) => l.rowKey)]),
+  ) as Suggestions
 }
 
 /** A suggested line and the dictionary rule that matched it, in plain English (logged with an auto-selection). */
@@ -375,6 +387,8 @@ export function beneficiaryNames(labels: string[]): string[] {
 /** Whether a balance sheet line is a related-party loan, and why: null when it is not one. */
 export function relatedLoanReason(label: string, { directors = [], parties = [] }: RelatedNames): string | null {
   if (FINANCE_LINE.test(label)) return null
+  // Super owed for a director ("Director Superannuation Payable", Aziz Hoque, 28 Nov 2026) is not a loan account.
+  if (SUPER.test(label)) return null
   if (FUNDS_LOANED.test(label)) return '“Funds loaned to …” is money lent to the business.'
   if (NOT_A_LOAN.test(label)) return null
   if (LOANISH.test(label) && namesParty(label, parties)) return 'A loan line naming the client, the trust or the trustee company on file.'

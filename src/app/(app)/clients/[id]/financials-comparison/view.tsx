@@ -50,7 +50,7 @@ export async function FinancialsComparisonView({ id, workspace, earlierYears }: 
         comparison={comparison}
         earlierYears={earlierYears}
         mapping={mapping}
-        suggestions={suggestMapping(comparison, names)}
+        suggestions={suggestMapping(comparison, names, { unknownPersons: false })}
         possible={possible}
         ica={ica}
       />

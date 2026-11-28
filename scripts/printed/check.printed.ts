@@ -8,6 +8,7 @@ import type { PrintedRead } from '@/lib/printed/types'
 import { autoMapping } from '@/lib/printed/autoMapping'
 import { suggestMapping } from '@/lib/printed/dictionary'
 import { headlineRows } from '@/lib/printed/headline'
+import type { Meaning } from '@/lib/printed/meanings'
 import { comparisonProof } from '@/lib/printed/proof'
 import { PDF_DIR, PRINTED_DIR, readExpected, readManifest, type ExpectedDocument } from './regression'
 
@@ -186,6 +187,10 @@ interface AnswerKey {
   headline?: { key: string; values: Record<string, number>; note?: string }[]
   badges?: Record<string, string[]>
   names?: { directors?: string[]; parties?: string[] }
+  /** Headline cells that must show "—" (no figure), by headline key. */
+  blank?: Partial<Record<string, string[]>>
+  /** Lines staff chose, by meaning and printed label (all rows with that label), as the client's page has them. */
+  staff?: Partial<Record<string, string[]>>
 }
 
 it('matches every client answer key', async () => {
@@ -217,8 +222,14 @@ it('matches every client answer key', async () => {
     }
     if (key.headline?.length) {
       const names = key.names ?? {}
-      const auto = autoMapping(comparison, [], names)
-      const rows = headlineRows(comparison, auto.entries, suggestMapping(comparison, names), { status: 'none', cells: [] })
+      const bs = comparison.tables.flatMap((t) => t.rows)
+      const staff = Object.entries(key.staff ?? {}).flatMap(([meaning, labels]) =>
+        bs
+          .filter((r) => r.style !== 'heading' && (labels ?? []).includes(r.label.trim()))
+          .map((r) => ({ meaning: meaning as Meaning, rowKey: r.key, label: r.label, nonePrinted: false, confirmedBy: 'staff', confirmedAt: '2026-11-28T00:00:00Z' })),
+      )
+      const auto = autoMapping(comparison, staff, names)
+      const rows = headlineRows(comparison, [...staff, ...auto.entries], suggestMapping(comparison, names, { unknownPersons: false }), { status: 'none', cells: [] })
       for (const h of key.headline) {
         const row = rows.find((r) => r.key === h.key)
         for (const [column, want] of Object.entries(h.values)) {
@@ -226,6 +237,14 @@ it('matches every client answer key', async () => {
           const cell = row?.cells[at(column)]
           if (cell?.kind !== 'value' || Math.abs(cell.value - want) > 0.005) misses.push(`${column} headline ${h.key}: ${cell?.kind === 'value' ? cell.value : cell?.kind}, answer key ${want}`)
           else if (h.note && cell.note !== h.note) misses.push(`${column} headline ${h.key}: note ${fmt(cell.note)}, answer key ${fmt(h.note)}`)
+        }
+      }
+      for (const [hkey, columns] of Object.entries(key.blank ?? {})) {
+        const row = rows.find((r) => r.key === hkey)
+        for (const column of columns ?? []) {
+          checked++
+          const cell = row?.cells[at(column)]
+          if (cell?.kind !== 'blank') misses.push(`${column} headline ${hkey}: ${cell?.kind === 'value' ? cell.value : cell?.kind}, answer key "—"`)
         }
       }
     }
