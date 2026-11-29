@@ -8,6 +8,7 @@ import type { PrintedRead } from '@/lib/printed/types'
 import { readScannedPdf, type KeptReading, type PageReading, type ScanReader } from './readScanned'
 import { sendDeveloperAlert } from '@/lib/email/resend'
 import { joinProofBank } from '@/lib/proofBank/store'
+import { refreshKeyFigures } from '@/lib/keyFigures/store'
 import { raiseDeveloperAlert } from '@/lib/alerts/developerAlert'
 export { closeDeadScanJobs, latestScanJob, scanJobAlive, SCAN_JOB_MAX_AGE_MS, type ScanJob } from './jobState'
 
@@ -158,6 +159,8 @@ export async function runScanJob(
     await alertUncertainReading(supabase, clientId, documentId, result.read)
     // Years the scan proved join the test bank (proofBank).
     await joinProofBank(supabase, clientId)
+    // The stored key figures (migration 0068) follow the scanned figures.
+    await refreshKeyFigures(supabase, clientId, 'scanned pages read')
     await supabase
       .from('scan_read_jobs')
       .update({

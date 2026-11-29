@@ -1,4 +1,5 @@
-import { NextRequest, NextResponse } from 'next/server'
+import { NextRequest, NextResponse, after } from 'next/server'
+import { refreshKeyFigures } from '@/lib/keyFigures/store'
 import { z } from 'zod'
 import { getSupabaseServerClient } from '@/lib/supabase/server'
 import { requireStaffUser, staffAuthorName } from '@/lib/auth/staff'
@@ -34,6 +35,8 @@ export async function PUT(req: NextRequest, { params }: Params) {
     const supabase = getSupabaseServerClient()
     const { comparison } = await loadPrintedComparison(supabase, clientId)
     const mapping = await saveMapping(supabase, clientId, staffAuthorName(staff), parsed.data.selection as MappingSelection, comparison)
+    // The stored key figures (migration 0068) follow the change, after the answer is sent.
+    after(() => refreshKeyFigures(getSupabaseServerClient(), clientId, 'a key-figure line chosen'))
     return NextResponse.json({ ok: true, saved: mapping.length })
   } catch (err) {
     if (err instanceof MappingError) return NextResponse.json({ error: err.message }, { status: 422 })
