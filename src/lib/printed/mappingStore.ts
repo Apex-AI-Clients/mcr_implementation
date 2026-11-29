@@ -1,11 +1,11 @@
 import type { getSupabaseServerClient } from '@/lib/supabase/server'
 import type { PrintedComparison } from './compare'
-import { balanceSheetColumns, loanSideConflicts, type MappingEntry } from './mapping'
+import type { MappingEntry } from './mapping'
 import { MEANING, MEANINGS, type Meaning } from './meanings'
 import { fixSpelling } from './compare'
 import { READER_VERSION } from './store'
 import { readDirectors } from '@/lib/clients/companyDetails'
-import { beneficiaryNames, personAccount, type RelatedNames } from './dictionary'
+import { beneficiaryNames, namesUnknownPerson, personAccount, type RelatedNames } from './dictionary'
 import { AUTO_BY, autoMapping, sameChoices, type PossibleLine } from './autoMapping'
 import { SBR_MEANINGS } from './meanings'
 import { decideKeyFigures, gapFigures, type DecisionOutcome, type KeyFigureDecision } from './keyFigureDecision'
@@ -230,11 +230,22 @@ export async function applyAutoMapping(
   names: RelatedNames,
 ): Promise<EffectiveMapping> {
   const isAuto = (e: MappingEntry) => e.confirmedBy === AUTO_BY && !!e.autoRule
-  if (loaded.unread > 0) return { mapping: [...stored.filter((e) => !isAuto(e)), ...stored.filter(isAuto)], possible: {} }
+  // Older loan choices the current rules say are not a director loan account: offered, not counted.
+  const rulesSince = await rulesReleasedAt(supabase)
+  const { kept, offered } = staleLoanChoices(stored, loaded.comparison, names, rulesSince)
+  const withOffered = (effective: EffectiveMapping): EffectiveMapping => {
+    const possible = { ...effective.possible }
+    for (const [m, lines] of Object.entries(offered) as [Meaning, PossibleLine[]][]) {
+      const already = new Set((possible[m] ?? []).map((p) => p.rowKey))
+      possible[m] = [...(possible[m] ?? []), ...lines.filter((l) => !already.has(l.rowKey))]
+    }
+    return { ...effective, possible }
+  }
+  if (loaded.unread > 0) return withOffered({ mapping: [...kept.filter((e) => !isAuto(e)), ...kept.filter(isAuto)], possible: {} })
   // Stored decisions (migration 0067): each key figure decided once per set of documents.
   const decisions = await loadDecisions(supabase, clientId)
-  if (decisions !== null) return applyDecisions(supabase, clientId, loaded.comparison, stored, names, decisions)
-  return legacyAutoMapping(supabase, clientId, loaded, stored, names)
+  if (decisions !== null) return withOffered(await applyDecisions(supabase, clientId, loaded.comparison, kept, names, decisions, rulesSince))
+  return withOffered(await legacyAutoMapping(supabase, clientId, loaded, kept, names))
 }
 
 /** Before migration 0067: the auto-selections worked out again on every load (as before 26 Nov 2026). */
@@ -329,15 +340,83 @@ async function legacyAutoMapping(
  * reader. Null (no switching) when the table is not there yet.
  */
 export async function readerReleasedAt(supabase: ServerClient): Promise<string | null> {
+  return releasedAt(supabase, READER_VERSION)
+}
+
+/**
+ * The key-figure rules' own release (stored beside the reader versions, reader_releases): bumped when
+ * a rule changes what it chooses, so decisions the old rules made are decided again ONCE, for the
+ * meanings in RULES_CHANGED only. 28 Nov 2026 (Aziz Hoque): asset totals from several current AND
+ * several non-current sections; a director's super payable is not a loan account; older loan choices
+ * naming someone who is not the client or a director are offered, not counted.
+ */
+export const RULES_VERSION = 'key-figure-rules-2026-11-29.1'
+export const RULES_CHANGED: ReadonlySet<Meaning> = new Set<Meaning>(['total_current_assets', 'total_non_current_assets', 'loan_receivable', 'loan_payable'])
+
+export async function rulesReleasedAt(supabase: ServerClient): Promise<string | null> {
+  return releasedAt(supabase, RULES_VERSION)
+}
+
+/** When a version first ran on this deployment (reader_releases, migration 0044); null when the table is not there. */
+async function releasedAt(supabase: ServerClient, version: string): Promise<string | null> {
   const read = async () => {
-    const { data, error } = await supabase.from('reader_releases').select('first_seen_at').eq('version', READER_VERSION).maybeSingle()
+    const { data, error } = await supabase.from('reader_releases').select('first_seen_at').eq('version', version).maybeSingle()
     return error ? undefined : (data?.first_seen_at ?? null)
   }
   const seen = await read()
   if (seen !== null) return seen ?? null
-  const { error } = await supabase.from('reader_releases').upsert({ version: READER_VERSION }, { onConflict: 'version', ignoreDuplicates: true })
+  const { error } = await supabase.from('reader_releases').upsert({ version }, { onConflict: 'version', ignoreDuplicates: true })
   if (error) return null
   return (await read()) ?? null
+}
+
+const LOAN_MEANINGS: ReadonlySet<Meaning> = new Set<Meaning>(['loan_receivable', 'loan_payable'])
+const SUPER_LINE = /\bsuper/i
+
+/**
+ * Loan choices (staff, rule or AI) made before the current key-figure rules (RULES_VERSION) that the
+ * rules say are not a director loan account: a line naming a person who is not the client, a director
+ * or a beneficiary ("Loan - Farzana Yen", "Loan From Quazi Liaquat"), or super ("Director
+ * Superannuation Payable"). Not counted; offered as a possible line, so staff can use it again (a
+ * choice made since counts). Nothing is deleted. The user, 28 Nov 2026 (Aziz Hoque).
+ */
+export function staleLoanChoices(
+  stored: MappingEntry[],
+  comparison: PrintedComparison,
+  names: RelatedNames,
+  since: string | null,
+): { kept: MappingEntry[]; offered: Partial<Record<Meaning, PossibleLine[]>> } {
+  if (since === null) return { kept: stored, offered: {} }
+  const rows = new Map(comparison.tables.flatMap((t) => t.rows.map((r) => [r.key, r] as const)))
+  const parties = [...(names.parties ?? []), ...beneficiaryNames((comparison.tables.find((t) => t.kind === 'balance_sheet')?.rows ?? []).map((r) => r.label))]
+  const kept: MappingEntry[] = []
+  const offered: Partial<Record<Meaning, PossibleLine[]>> = {}
+  for (const e of stored) {
+    const row = rows.get(e.rowKey)
+    const before = e.confirmedAt !== '' && Date.parse(e.confirmedAt) < Date.parse(since)
+    const why =
+      !row || !LOAN_MEANINGS.has(e.meaning) || e.nonePrinted || !before
+        ? null
+        : SUPER_LINE.test(row.label)
+          ? 'Super owed, not a loan account.'
+          : namesUnknownPerson(row.label, { directors: names.directors ?? [], parties })
+            ? 'Names a person who is not the client or a director on file.'
+            : null
+    if (!why || !row) {
+      kept.push(e)
+      continue
+    }
+    let latest: { value: number | null; column: string | null } = { value: null, column: null }
+    for (let i = row.cells.length - 1; i >= 0; i--) {
+      const c = row.cells[i]
+      if (c.printed && typeof c.value === 'number') {
+        latest = { value: c.value, column: comparison.columns[i]?.key ?? null }
+        break
+      }
+    }
+    ;(offered[e.meaning] ??= []).push({ rowKey: row.key, label: row.label.trim() || '(no label)', ...latest, why })
+  }
+  return { kept, offered }
 }
 
 /** The names, then the auto-selections over a mapping already loaded beside the comparison. */
@@ -403,11 +482,13 @@ export function comparisonDocumentIds(comparison: PrintedComparison): string[] {
 }
 
 /** Why a stored decision is open again; null while it stands. */
-export function reopenReason(d: StoredDecision | undefined, documentIds: string[], rowKeys: Set<string>): string | null {
+export function reopenReason(d: StoredDecision | undefined, documentIds: string[], rowKeys: Set<string>, rulesSince: string | null = null): string | null {
   if (!d) return 'not decided yet'
   if (d.chosenBy === 'staff') return 'staff cleared their choice'
   if (d.documentIds.length !== documentIds.length || d.documentIds.some((id, i) => id !== documentIds[i])) return 'the documents changed'
   if (d.outcome === 'lines' && (d.rowKeys.length === 0 || d.rowKeys.some((k) => !rowKeys.has(k)))) return 'a chosen line is no longer printed'
+  // Decided by rules that have since changed for this figure (RULES_VERSION): decided again, once.
+  if (rulesSince !== null && RULES_CHANGED.has(d.meaning) && Date.parse(d.decidedAt) < Date.parse(rulesSince)) return 'the rules changed'
   return null
 }
 
@@ -455,6 +536,7 @@ async function applyDecisions(
   stored: MappingEntry[],
   names: RelatedNames,
   decisions: Map<Meaning, StoredDecision>,
+  rulesSince: string | null = null,
 ): Promise<EffectiveMapping> {
   const isAuto = (e: MappingEntry) => e.confirmedBy === AUTO_BY && !!e.autoRule
   const staff = stored.filter((e) => !isAuto(e))
@@ -473,7 +555,7 @@ async function applyDecisions(
   for (const { key: m } of SBR_MEANINGS) {
     if (staffMeanings.has(m)) continue
     const d = decisions.get(m)
-    if (reopenReason(d, documentIds, rowKeys) === null) standing.push(d!)
+    if (reopenReason(d, documentIds, rowKeys, rulesSince) === null) standing.push(d!)
     else open.push(m)
   }
   const mapping: MappingEntry[] = [...staff]
@@ -527,7 +609,7 @@ async function applyDecisions(
       : await supabase.from('key_figure_decisions').upsert(row, { onConflict: 'client_id,meaning', ignoreDuplicates: true }).select('meaning')
     if (claim.error || !claim.data?.length) {
       const now = (await loadDecisions(supabase, clientId))?.get(d.meaning)
-      if (now && reopenReason(now, documentIds, rowKeys) === null) {
+      if (now && reopenReason(now, documentIds, rowKeys, rulesSince) === null) {
         mapping.push(...decisionEntries(now, comparison))
         const lines = now.possible.filter((p) => rowKeys.has(p.rowKey))
         if (lines.length) possible[d.meaning] = lines
@@ -631,50 +713,5 @@ export async function storeStaffDecisions(
     if (error) console.error('[line-mapping] could not store the staff decisions:', error.message)
   } catch (err) {
     console.error('[line-mapping] could not store the staff decisions:', err instanceof Error ? err.message : err)
-  }
-}
-
-/**
- * "Move it": a stored loan line the sign-aware section rule puts on the other side (mapping.ts
- * loanSideConflicts) moved there by staff, that line only, logged as their choice (the user,
- * 27 Nov 2026). Refused unless the rule really does put it on `to` in the latest balance sheet.
- */
-export async function moveLoanLine(
-  supabase: ServerClient,
-  clientId: string,
-  by: string,
-  move: { rowKey: string; from: 'loan_receivable' | 'loan_payable'; to: 'loan_receivable' | 'loan_payable' },
-  comparison: PrintedComparison,
-): Promise<void> {
-  const stored = await loadMapping(supabase, clientId)
-  const latest = balanceSheetColumns(comparison).pop()
-  const conflict = loanSideConflicts(comparison, stored, latest).find((c) => c.rowKey === move.rowKey && c.storedAs === move.from && c.belongsTo === move.to)
-  if (!conflict) throw new MappingError('That line is no longer on the other side: refresh the page.')
-  const rows = new Map(comparison.tables.flatMap((t) => t.rows.map((r) => [r.key, { kind: t.kind, path: r.path }] as const)))
-  const at = new Date().toISOString()
-  const del = await supabase.from('client_line_mappings').delete().eq('client_id', clientId).eq('meaning', move.from).eq('row_key', move.rowKey)
-  if (del.error) throw new Error(`Could not move the line: ${del.error.message}`)
-  // A "not printed" answer on the side it moves to no longer holds: the line is printed there.
-  await supabase.from('client_line_mappings').delete().eq('client_id', clientId).eq('meaning', move.to).eq('none_printed', true)
-  const entry: MappingEntry = { meaning: move.to, rowKey: move.rowKey, label: conflict.label, nonePrinted: false, confirmedBy: by, confirmedAt: at }
-  const ins = await supabase
-    .from('client_line_mappings')
-    .upsert(mappingRow(clientId, entry, rows.get(move.rowKey) ?? null), { onConflict: 'client_id,meaning,row_key', ignoreDuplicates: true })
-  if (ins.error) throw new Error(`Could not move the line: ${ins.error.message}`)
-  const rule = conflict.message.replace(/ — move it\?$/, '. Moved by staff.')
-  const { error: logError } = await supabase.from('client_line_mapping_changes').insert([
-    { client_id: clientId, meaning: move.from, action: 'removed', row_key: move.rowKey, label: conflict.label, changed_by: by, changed_at: at, rule },
-    { client_id: clientId, meaning: move.to, action: 'added', row_key: move.rowKey, label: conflict.label, changed_by: by, changed_at: at, rule },
-  ])
-  if (logError) console.error('[line-mapping] could not log the move:', logError.message)
-  const next = await loadMapping(supabase, clientId)
-  await storeStaffDecisions(supabase, clientId, by, next, [move.to], comparison)
-  // The side it left: staff's own choice if lines remain; otherwise open again for the rules.
-  if (!next.some((e) => e.meaning === move.from)) {
-    try {
-      await supabase.from('key_figure_decisions').delete().eq('client_id', clientId).eq('meaning', move.from)
-    } catch {
-      // Before migration 0067: nothing stored to open.
-    }
   }
 }

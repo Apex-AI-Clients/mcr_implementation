@@ -1,4 +1,5 @@
-import { NextRequest, NextResponse } from 'next/server'
+import { NextRequest, NextResponse, after } from 'next/server'
+import { refreshKeyFigures } from '@/lib/keyFigures/store'
 import { z } from 'zod'
 import { getSupabaseServerClient } from '@/lib/supabase/server'
 import { requireStaffUser, staffAuthorName } from '@/lib/auth/staff'
@@ -37,6 +38,8 @@ export async function PUT(req: NextRequest, { params }: Params) {
     await saveScanChoice(supabase, { clientId, ...parsed.data, by: staffAuthorName(staff) }, read)
     // A choice can prove a held year: it joins the test bank (proofBank).
     await joinProofBank(supabase, clientId)
+    // The stored key figures (migration 0068) follow the change, after the answer is sent.
+    after(() => refreshKeyFigures(getSupabaseServerClient(), clientId, 'a scanned figure chosen'))
     return NextResponse.json({ ok: true })
   } catch (err) {
     if (err instanceof ScanChoiceError) return NextResponse.json({ error: err.message }, { status: 422 })

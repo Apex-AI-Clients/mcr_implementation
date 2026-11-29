@@ -3,9 +3,10 @@ import { getSupabaseServerClient } from '@/lib/supabase/server'
 import { OutcomePredictionClient } from './OutcomePredictionClient'
 import { loadReadiness } from '@/lib/sbr/loadReadiness'
 import { loadPrintedComparison } from '@/lib/printed/store'
-import { applyAutoMapping, loadDismissedLines, loadMapping, loadRelatedNames } from '@/lib/printed/mappingStore'
-import { directorLoanInput, directorLoanYears } from '@/lib/sbr/directorLoan'
-import { balanceSheetLabel, loanHistory, predictionFinancials } from '@/lib/printed/mapping'
+import { keyFiguresFor, loadKeyFigureInputs } from '@/lib/keyFigures/store'
+import { choiceChangedAt } from '@/lib/keyFigures/views'
+import { directorLoanYears } from '@/lib/sbr/directorLoan'
+import { balanceSheetLabel } from '@/lib/printed/mapping'
 import { creditorDebt, daysSinceLastPayment, describeDecision, icaDateRange, lastPaymentDate, longDate, type IcaRow } from '@/lib/sbr/creditorDebt'
 import { loadIcaRows } from '@/lib/sbr/icaRows'
 import { mappedCreditorHints, readSavedCreditors } from '@/lib/sbr/creditors'
@@ -41,7 +42,7 @@ export default async function OutcomePredictionPage({ params }: Props) {
   // The reads run together (one after another, each waited a round trip to
   // the database); what is worked out from them is unchanged. A file that
   // belongs elsewhere is redirected once they are back.
-  const [{ data: client }, lodgement, printed, stored, cached, imports, names, readiness] = await Promise.all([
+  const [{ data: client }, lodgement, printed, cached, imports, readiness] = await Promise.all([
     supabase.from('clients').select('id, name, archived_at, workflow').eq('id', id).maybeSingle(),
     supabase
       .from('lodgement_analyses')
@@ -52,7 +53,6 @@ export default async function OutcomePredictionPage({ params }: Props) {
       .maybeSingle(),
     // The figures: the printed lines staff confirmed, and nothing else (printed/mapping.ts).
     loadPrintedComparison(supabase, id),
-    loadMapping(supabase, id),
     supabase
       .from('sbr_outcome_predictions')
       .select('*')
@@ -61,7 +61,6 @@ export default async function OutcomePredictionPage({ params }: Props) {
     // When the historical cases last changed: a saved prediction older than
     // that is stale (staleness.ts).
     supabase.from('sbr_case_imports').select('uploaded_at, undone_at, counts'),
-    loadRelatedNames(supabase, id),
     // What the prediction is waiting for, and its DPN factor (readiness.ts).
     loadReadiness(supabase, id),
   ])
@@ -85,13 +84,12 @@ export default async function OutcomePredictionPage({ params }: Props) {
   ])
   const dpnItem = readiness.items.find((i) => i.key === 'dpn')
 
-  // Staff choices, and the auto-selections for the rest (autoMapping.ts).
-  const { mapping } = await applyAutoMapping(supabase, id, printed, stored, names)
-  // Possible director loan lines staff turned down ("Not a loan account", migration 0062).
-  const dismissed = await loadDismissedLines(supabase, id)
-  const financials = predictionFinancials(printed.comparison, mapping, names, dismissed)
+  // The key figures from the stored result (key_figure_snapshots, 0068; the key-figures engine): the page
+  // reads them and works nothing out itself. The same result the predict route reads.
+  const keyFigures = (await keyFiguresFor(supabase, id, await loadKeyFigureInputs(supabase, id, { loaded: printed }))).result
+  const financials = keyFigures.detail.financials
   // The loan account figures the predict route uses (sbr/directorLoan.ts): gross by default.
-  const loanInput = directorLoanInput(financials)
+  const loanInput = keyFigures.detail.directorLoan
   const bsColumn = financials.balanceSheet?.column ?? null
 
   // The same creditor debt and payment gap the predict route uses (creditorDebt.ts).
@@ -109,7 +107,7 @@ export default async function OutcomePredictionPage({ params }: Props) {
 
   // When each piece of evidence last changed: the lines confirmed for it, or
   // the statements read. A saved value older than that gives way (inputPrecedence.ts).
-  const confirmedAt = (meaning: string) => latest(...mapping.filter((m) => m.meaning === meaning).map((m) => m.confirmedAt))
+  const confirmedAt = (meaning: 'loan_receivable' | 'ato_debt') => choiceChangedAt(keyFigures, meaning)
   const savedRow = cached.data
   const savedFeatures = (savedRow?.input_features ?? {}) as Record<string, unknown>
   const savedCreditors = readSavedCreditors(savedRow?.creditors ?? null)
@@ -179,7 +177,7 @@ export default async function OutcomePredictionPage({ params }: Props) {
     // "FY2025 balance sheet" / "Current period to 30 Oct 2026": which balance sheet the input is from.
     directorLoanBalanceSheet: bsColumn ? balanceSheetLabel(bsColumn) : null,
     // Every balance sheet on file, by the same rule: context beside the input, never an input.
-    directorLoanYears: directorLoanYears(loanHistory(printed.comparison, mapping)),
+    directorLoanYears: directorLoanYears(keyFigures.detail.loanYears),
     // Gross, payable and net, the printed lines behind them, and why it is not identified (sbr/directorLoan.ts).
     directorLoan: loanInput,
     mappingUrl: `/clients/${id}/financials-comparison/mapping`,

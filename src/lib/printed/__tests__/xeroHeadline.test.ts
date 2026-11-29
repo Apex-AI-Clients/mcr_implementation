@@ -107,10 +107,12 @@ describe('Xero balance sheet headline figures', () => {
   it('drawings naming nobody, and a stranger\'s own account lines, are possible lines only', () => {
     const { auto, comparison } = rows()
     expect((auto.possible.loan_receivable ?? []).map((p) => p.label).sort()).toEqual(['Owner A Drawings', 'Pat Stranger - Capital Introduced', 'Pat Stranger - Drawings'])
-    // The prediction waits for staff ("Use it?") rather than guessing.
+    // The Debit already has a value from chosen lines: the possible lines are offered beside it, never a
+    // blocker (the user, 28 Nov 2026).
     const f = predictionFinancials(comparison, auto.entries, names)
-    expect(f.loanReceivable).toBeNull()
-    expect(f.notIdentified.loanReceivable?.candidates).toContain('Owner A Drawings')
+    expect(f.notIdentified.loanReceivable).toBeUndefined()
+    expect(f.loanReceivable?.amount).toBe(900)
+    expect(f.possibleLoanLines.lines.map((l) => l.label)).toContain('Owner A Drawings')
     expect(f.loanPayable?.amount).toBe(400)
   })
 

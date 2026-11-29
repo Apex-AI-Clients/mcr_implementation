@@ -3,8 +3,8 @@ import { DOCUMENT_CATEGORIES, FINANCIAL_STATEMENT_CATEGORIES } from '@/lib/const
 import { readDirectors } from '@/lib/clients/companyDetails'
 import { loadPrintedComparison } from '@/lib/printed/store'
 import { printedExportsLocked, printedHardChecks } from '@/lib/printed/review'
-import { loadMapping, withAutoMapping } from '@/lib/printed/mappingStore'
-import { balanceSheetColumns, mappingConfirmed } from '@/lib/printed/mapping'
+import { balanceSheetColumns } from '@/lib/printed/mapping'
+import { keyFiguresFor, loadKeyFigureInputs } from '@/lib/keyFigures/store'
 import { findLiveComparisonJob } from '@/lib/financials/jobLiveness'
 import { findActivityStatementCsv } from '@/lib/analysis/lodgementStore'
 import { buildDpnPanel, sydneyToday } from '@/lib/dpn/view'
@@ -58,9 +58,9 @@ export async function loadReadiness(supabase: ServerClient, clientId: string): P
     findLiveComparisonJob(supabase, clientId).catch(() => null),
   ])
   // The as-printed comparison, from the stored reads only: reading PDFs is the page's or the run's job.
-  const [printed, savedMapping] = await Promise.all([loadPrintedComparison(supabase, clientId), loadMapping(supabase, clientId)])
-  // Auto-selections count as confirmed (printed/autoMapping.ts).
-  const { mapping } = await withAutoMapping(supabase, clientId, printed, savedMapping)
+  const printed = await loadPrintedComparison(supabase, clientId)
+  // Whether every key figure is answered, from the stored key-figures result (key_figure_snapshots, 0068).
+  const keyFigures = (await keyFiguresFor(supabase, clientId, await loadKeyFigureInputs(supabase, clientId, { loaded: printed }))).result
 
   const all = docs ?? []
   const isFinancial = (c: string) => (FINANCIAL_STATEMENT_CATEGORIES as readonly string[]).includes(c)
@@ -122,7 +122,7 @@ export async function loadReadiness(supabase: ServerClient, clientId: string): P
       outOfDate: printed.unread > 0,
       scanning: printed.comparison.documents.filter((d) => d.status === 'scan_pending').length,
       unreviewedFailures,
-      mappingConfirmed: mappingConfirmed(mapping),
+      mappingConfirmed: keyFigures.confirmed,
       // The latest balance sheet's year (the prediction's figures) must be proven (printed/proof.ts).
       heldReasons: (() => {
         const latest = balanceSheetColumns(printed.comparison).pop()

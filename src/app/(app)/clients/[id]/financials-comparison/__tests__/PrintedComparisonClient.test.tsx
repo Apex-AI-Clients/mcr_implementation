@@ -6,6 +6,9 @@ import { suggestMapping } from '@/lib/printed/dictionary'
 import type { MappingEntry } from '@/lib/printed/mapping'
 import type { PrintedColumn, PrintedRow, PrintedStatement } from '@/lib/printed/types'
 import type { IcaHeadline } from '@/lib/printed/headline'
+import { autoMapping } from '@/lib/printed/autoMapping'
+import { resolveKeyFigures } from '@/lib/keyFigures/engine'
+import { headlineRowsFrom } from '@/lib/keyFigures/views'
 
 /** The comparison page: headline figures only (Gabby, 16 Nov 2026). Synthetic reports only. */
 
@@ -61,7 +64,13 @@ const NO_ICA: IcaHeadline = { status: 'none', cells: [] }
 
 function renderPage({ mapping = [] as MappingEntry[], ica = NO_ICA } = {}) {
   const c = comparison()
-  return render(<PrintedComparisonClient clientId="client-1" clientName="Example Pty Ltd" comparison={c} mapping={mapping} suggestions={suggestMapping(c)} ica={ica} />)
+  // As the page has it: staff choices, the rules' selections for the rest, and the rows from the key-figures result.
+  const auto = autoMapping(c, mapping)
+  const effective = [...mapping, ...auto.entries]
+  const kf = resolveKeyFigures({ comparison: c, mapping: effective, possible: auto.possible, names: {} })
+  return render(
+    <PrintedComparisonClient clientId="client-1" clientName="Example Pty Ltd" comparison={c} mapping={effective} suggestions={suggestMapping(c)} possible={auto.possible} rows={headlineRowsFrom(kf, effective, ica)} />,
+  )
 }
 
 describe('PrintedComparisonClient', () => {
@@ -137,15 +146,15 @@ describe('PrintedComparisonClient', () => {
     expect(within(row()).getAllByRole('cell').map((c) => c.textContent)).toEqual(['—', '—', '—'])
   })
 
-  it('a suggested line is marked and opens the choice; "Confirm key figures" is always there', async () => {
+  it('a line the rules chose is marked "Auto-selected" and opens the choice; "Confirm key figures" is always there', async () => {
     asTable()
     const user = userEvent.setup()
     renderPage()
     expect(screen.getByRole('link', { name: /Confirm key figures/ }).getAttribute('href')).toBe('/clients/client-1/financials-comparison/mapping')
     const loan = document.querySelector('tr[data-row="loan_receivable"]') as HTMLElement
-    expect(loan.getAttribute('data-status')).toBe('suggested')
-    await user.click(within(loan).getByRole('button', { name: /check it/ }))
-    expect(within(screen.getByRole('dialog')).getByText('Check this key figure')).toBeTruthy()
+    expect(loan.getAttribute('data-status')).toBe('confirmed')
+    await user.click(within(loan).getByRole('button', { name: /Auto-selected — change/ }))
+    expect(within(screen.getByRole('dialog')).getByText('Change this key figure')).toBeTruthy()
   })
 
   it('opens on Cards: one card per headline figure, the same eight, every year with its source', () => {

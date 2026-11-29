@@ -4,6 +4,7 @@ import { readAndStoreNotice } from '@/lib/dpn/store'
 import { analyseAndStoreLodgement, findActivityStatementCsv, type ActivityStatementFile } from './lodgementStore'
 import { findLiveComparisonJob, type ExtractError } from '@/lib/financials/jobLiveness'
 import { READER_VERSION, readAndStore, type FinancialDocumentRow } from '@/lib/printed/store'
+import { refreshKeyFigures } from '@/lib/keyFigures/store'
 import { ATO_ACCOUNT_CATEGORIES } from './atoAccountKind'
 import { analyseAndStoreAtoAccount, clientNamesFor } from './atoAccount/store'
 import { atoAccountText } from '@/lib/ica/upload'
@@ -340,6 +341,9 @@ export async function runAutoAnalysis(params: {
       // 7. The test bank (proofBank, migration 0060): each newly proven notice and statement joins it.
       if (work.dpn.length > 0 || work.icaVerify.length > 0 || work.extract.length > 0) await joinProofBank(supabase, clientId)
     }
+
+    // The stored key figures (migration 0068) follow the documents: a statement read or removed.
+    await refreshKeyFigures(supabase, clientId, 'documents analysed')
 
     await supabase
       .from('financial_comparison_jobs')

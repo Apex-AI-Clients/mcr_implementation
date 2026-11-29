@@ -1,4 +1,5 @@
-import { NextRequest, NextResponse } from 'next/server'
+import { NextRequest, NextResponse, after } from 'next/server'
+import { refreshKeyFigures } from '@/lib/keyFigures/store'
 import { z } from 'zod'
 import { getSupabaseServerClient } from '@/lib/supabase/server'
 import { requireStaffUser, staffAuthorName } from '@/lib/auth/staff'
@@ -39,8 +40,10 @@ export async function POST(req: NextRequest, { params }: Params) {
     checkSourceChoice(comparison, column, statements, documentId)
     await saveSourceChoice(supabase, clientId, staffAuthorName(staff), { column, statements, documentId })
     // The new source may make a cross-check fail: alert once, as after a read.
-    const { comparison: after } = await loadPrintedComparison(supabase, clientId, { comparativeYears: true })
-    await alertFailedCrossChecks(supabase, clientId, after)
+    const { comparison: chosen } = await loadPrintedComparison(supabase, clientId, { comparativeYears: true })
+    await alertFailedCrossChecks(supabase, clientId, chosen)
+    // The stored key figures (migration 0068) follow the change, after the answer is sent.
+    after(() => refreshKeyFigures(getSupabaseServerClient(), clientId, 'a statement source chosen'))
     return NextResponse.json({ ok: true })
   } catch (err) {
     if (err instanceof SourceChoiceError) return NextResponse.json({ error: err.message }, { status: 422 })

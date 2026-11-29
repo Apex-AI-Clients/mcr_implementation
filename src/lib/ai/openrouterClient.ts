@@ -10,7 +10,9 @@
  * account window no known rule matches (purpose 'ica', src/lib/ica/propose.ts),
  * used only when the ATO's own balance then matches to the cent; and (26 Nov
  * 2026) the key-figure choice (keyFigureChoice.ts): printed labels and
- * headings only, every name masked by role (maskLabels.ts). Nothing else.
+ * headings only, every name masked by role (maskLabels.ts); and (approved verbally by Gabby, 16 Nov
+ * 2026) the independent key-figure check (purpose 'check', keyFigureCheck.ts): the printed statement
+ * lines with their amounts, every name masked by role, no ABN/ACN, address or file name. Nothing else.
  *
  * Claude via OpenRouter, Anthropic only, no training, no logging; Anthropic may retain requests for a limited period for safety monitoring. Approved by Gabby on 4 November 2026.
  *
@@ -39,8 +41,9 @@ export const DEFAULT_SUMMARY_MODEL = 'anthropic/claude-sonnet-5.5'
 export const DEFAULT_LABEL_MODEL = 'anthropic/claude-haiku-5.5'
 export const DEFAULT_SCAN_MODEL = 'anthropic/claude-sonnet-5.5'
 export const DEFAULT_ICA_MODEL = 'anthropic/claude-sonnet-5.5'
+export const DEFAULT_CHECK_MODEL = 'anthropic/claude-sonnet-5.5'
 
-export type ClaudePurpose = 'summary' | 'labels' | 'scan' | 'ica'
+export type ClaudePurpose = 'summary' | 'labels' | 'scan' | 'ica' | 'check'
 
 /**
  * OpenRouter provider preferences sent with every request
@@ -75,6 +78,16 @@ export function icaProposalsEnabled(): boolean {
   return !!process.env.OPENROUTER_API_KEY && process.env.ICA_AI_PROPOSALS?.trim().toLowerCase() !== 'off'
 }
 
+/**
+ * The independent key-figure check (src/lib/ai/keyFigureCheck.ts): masked statement lines with their
+ * amounts, Claude works the key figures out without our answer. Approved verbally by Gabby, 16 Nov 2026.
+ * On whenever the key is set (not tied to the summaries flag); the kill switch KEY_FIGURE_AI_CHECK=off
+ * turns it off, and the engine's figures then stand on their own proofs.
+ */
+export function keyFigureCheckEnabled(): boolean {
+  return !!process.env.OPENROUTER_API_KEY && process.env.KEY_FIGURE_AI_CHECK?.trim().toLowerCase() !== 'off'
+}
+
 /** The model for a purpose: env OPENROUTER_SUMMARY_MODEL / OPENROUTER_LABEL_MODEL, else the default. Claude only. */
 export function claudeModel(purpose: ClaudePurpose): string {
   const env = {
@@ -82,8 +95,9 @@ export function claudeModel(purpose: ClaudePurpose): string {
     labels: process.env.OPENROUTER_LABEL_MODEL,
     scan: process.env.OPENROUTER_SCAN_MODEL,
     ica: process.env.OPENROUTER_ICA_MODEL,
+    check: process.env.OPENROUTER_CHECK_MODEL,
   }[purpose]
-  const fallback = { summary: DEFAULT_SUMMARY_MODEL, labels: DEFAULT_LABEL_MODEL, scan: DEFAULT_SCAN_MODEL, ica: DEFAULT_ICA_MODEL }[purpose]
+  const fallback = { summary: DEFAULT_SUMMARY_MODEL, labels: DEFAULT_LABEL_MODEL, scan: DEFAULT_SCAN_MODEL, ica: DEFAULT_ICA_MODEL, check: DEFAULT_CHECK_MODEL }[purpose]
   const model = env?.trim() || fallback
   if (!model.startsWith('anthropic/')) throw new AiUnavailableError(`Only Claude models may be used: "${model}" is not one.`)
   return model
@@ -130,6 +144,8 @@ function client(timeoutMs: number): OpenAI {
 export async function askClaude({ purpose, prompt, maxTokens, label, timeoutMs = 60_000 }: AskOptions): Promise<ClaudeAnswer> {
   if (purpose === 'ica') {
     if (!icaProposalsEnabled()) throw new AiUnavailableError('ATO account proposals are off (ICA_AI_PROPOSALS=off, or OPENROUTER_API_KEY missing).')
+  } else if (purpose === 'check') {
+    if (!keyFigureCheckEnabled()) throw new AiUnavailableError('The independent key-figure check is off (KEY_FIGURE_AI_CHECK=off, or OPENROUTER_API_KEY missing).')
   } else if (!aiSummariesEnabled()) throw new AiUnavailableError('AI features are off (AI_SUMMARIES_ENABLED or OPENROUTER_API_KEY).')
   const model = claudeModel(purpose)
   const response = await client(timeoutMs).chat.completions.create({

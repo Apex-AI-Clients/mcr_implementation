@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getSupabaseServerClient } from '@/lib/supabase/server'
 import { requireStaffUser } from '@/lib/auth/staff'
 import { loadPrintedComparison } from '@/lib/printed/store'
-import { loadMapping, withAutoMapping } from '@/lib/printed/mappingStore'
+import { loadKeyFigureInputs } from '@/lib/keyFigures/store'
 import { suggestMapping } from '@/lib/printed/dictionary'
 import { aiSummariesEnabled } from '@/lib/ai/openrouterClient'
 import { suggestUnknownLabels } from '@/lib/ai/labelSuggestions'
@@ -24,10 +24,12 @@ export async function POST(_req: NextRequest, { params }: Params) {
 
   const { id } = await params
   const supabase = getSupabaseServerClient()
-  const [loaded, stored] = await Promise.all([loadPrintedComparison(supabase, id), loadMapping(supabase, id)])
-  // Only the meanings still waiting for staff (not auto-selected) are asked about.
+  const loaded = await loadPrintedComparison(supabase, id)
+  // Only the meanings still waiting for staff (not auto-selected) are asked about: the choices as the
+  // key-figures inputs have them (keyFigures/store.ts).
   const { comparison } = loaded
-  const { mapping, names } = await withAutoMapping(supabase, id, loaded, stored)
+  const { effective, names } = await loadKeyFigureInputs(supabase, id, { loaded })
+  const { mapping } = effective
   try {
     return NextResponse.json({ suggestions: await suggestUnknownLabels(comparison, mapping, suggestMapping(comparison, names)) })
   } catch (err) {

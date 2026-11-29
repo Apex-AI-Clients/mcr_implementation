@@ -1,4 +1,5 @@
-import { NextRequest, NextResponse } from 'next/server'
+import { NextRequest, NextResponse, after } from 'next/server'
+import { refreshKeyFigures } from '@/lib/keyFigures/store'
 import { z } from 'zod'
 import { getSupabaseServerClient } from '@/lib/supabase/server'
 import { requireStaffUser, staffAuthorName } from '@/lib/auth/staff'
@@ -30,6 +31,8 @@ export async function POST(req: NextRequest, { params }: Params) {
     const row = comparison.tables.flatMap((t) => t.rows).find((r) => r.key === parsed.data.rowKey)
     if (!row) return NextResponse.json({ error: 'That line is not on the statements any more. Refresh the page.' }, { status: 422 })
     await dismissLine(supabase, clientId, staffAuthorName(staff), { meaning: parsed.data.meaning, rowKey: row.key, label: row.label })
+    // The stored key figures (migration 0068) follow the change, after the answer is sent.
+    after(() => refreshKeyFigures(getSupabaseServerClient(), clientId, 'a possible line dismissed'))
     return NextResponse.json({ ok: true })
   } catch (err) {
     if (err instanceof MappingError) return NextResponse.json({ error: err.message }, { status: 422 })

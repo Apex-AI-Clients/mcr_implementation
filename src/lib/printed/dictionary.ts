@@ -1,5 +1,9 @@
 import type { ComparisonRow, PrintedComparison } from './compare'
 import type { Meaning } from './meanings'
+import { namesDirector, namesParty, neverAutomatic, personAccount, personKey, sideHint, sideOf, UNNAMED_LOAN } from '@/lib/keyFigures/rulebook'
+
+// Moved to the rulebook (src/lib/keyFigures/rulebook.ts, 29 Nov 2026); re-exported for the modules that import them here.
+export { namesDirector, namesParty, personAccount, personKey }
 
 /**
  * Suggested printed lines for each meaning, from the printed label and the
@@ -60,8 +64,6 @@ export const isBeneficiaryAccount = (label: string) => BENEFICIARY_ACCOUNT.test(
 /** Names the statements give a trust's beneficiaries: "Profit Distribution - Jane Example", "Beneficiary - Jane Example". */
 const BENEFICIARY_NAMED = /\b(distributions?|beneficiar(y|ies)'?s?'?(\s+accounts?)?)\s*[-–:]\s*(.+)$/i
 const LOAN_OWED_TO = /\b(loans?|accounts?)\b|^loan\b/i
-/** A loan with no lender, vehicle or person named: "Loan 2019", "Loan - 2023", "Loans" (old reader: director-related). */
-const UNNAMED_LOAN = /^loans?(\s*[-–]?\s*(19|20)\d{2})?$/i
 /** Money lent to the business by whoever is named after it: owed BY the company (under liabilities). */
 const FUNDS_LOANED = /\bfunds (loaned|lent|advanced) to (the )?(trust|company|business|partnership|entity)\b/i
 /** "Loan from John Smith", "John Smith Loan Account": a person's loan (lenders are left out below). */
@@ -104,73 +106,6 @@ const OVERDRAFT = /overdraft/i
 const BANK_ACCOUNT =
   /^((business|cheque|operating|trading|transaction|everyday|savings|working|bank|main|online)( (cheque|saver|savings))? account|bank|cash at bank|bank overdraft|overdraft|(westpac|cba|commonwealth|nab|anz|bendigo|st george|stgeorge|macquarie|suncorp|bankwest|ing)( bank)?( (business|cheque|operating|transaction|savings))? account)( \d+| no \d+)?$/i
 
-/**
- * A loan naming a director on file (old reader labels.ts classifyLoan): a
- * one-word name needs that word in the label, a longer name two of its words.
- */
-export function namesDirector(label: string, directors: readonly string[]): boolean {
-  const words = (s: string) =>
-    s
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, ' ')
-      .replace(/\b(loans?|less|to|from|account|a c|payable|receivable|owing|the)\b/g, ' ')
-      .split(' ')
-      .filter((t) => t.length >= 2)
-  const tokens = words(label)
-  return directors.some((director) => {
-    const name = words(director)
-    if (name.length === 0) return false
-    const shared = name.filter((t) => tokens.includes(t)).length
-    return name.length === 1 ? shared === 1 : shared >= 2
-  })
-}
-/** Words a company or trust name shares with any other: never enough to name one. */
-const GENERIC_NAME_WORDS = /\b(pty|ltd|limited|the|and|trust|trustee|family|for|as|atf|co|company|corporation|corp|inc|holdings|group|services)\b/g
-
-/**
- * A line naming the client, the trust or the trustee company: a one-word name
- * (once "Pty Ltd", "Family Trust"… are left out) needs that word, a longer
- * name two of its words. "Doyle Family Trust" is named by "Doyle";
- * "Example Earthworks & Haulage Pty Ltd" by "Example Earthworks".
- */
-export function namesParty(label: string, parties: readonly string[]): boolean {
-  const words = (s: string) =>
-    s
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, ' ')
-      .replace(GENERIC_NAME_WORDS, ' ')
-      .replace(/\b(loans?|less|to|from|account|a c|payable|receivable|owing|funds|loaned|lent)\b/g, ' ')
-      .split(' ')
-      .filter((t) => t.length >= 3)
-  const tokens = words(label)
-  return parties.some((party) => {
-    const name = [...new Set(words(party))]
-    if (name.length === 0) return false
-    const shared = name.filter((t) => tokens.includes(t)).length
-    return name.length === 1 ? shared === 1 : shared >= 2
-  })
-}
-
-/**
- * A person's (or company's) own account lines, as Xero prints a trust's or partnership's beneficiary
- * accounts (Gabby, 25 Nov 2026): "Matthew Trow - Drawings", "Matthew Trow - Share of Profit",
- * "Matthew Trow - Capital Introduced". All of one name's lines are one account.
- */
-const PERSON_ACCOUNT =
-  /^(.+?)\s+[-–]\s+(drawings?|share of (?:profits?|loss(?:es)?|profit\s*\/\s*loss)|capital introduced|funds introduced|loans?(?: account)?|current account|distributions?(?: payable)?|beneficiary account)$/i
-
-/** "Matthew Trow - Drawings" → { name: "Matthew Trow", kind: "Drawings" }; null for any other line. */
-export function personAccount(label: string): { name: string; kind: string } | null {
-  const m = PERSON_ACCOUNT.exec(label.trim())
-  if (!m) return null
-  const name = m[1].trim()
-  // "Loan - Drawings", "Total - Drawings": not a name.
-  if (!/[a-z]{2,}/i.test(name) || /^(loans?|total|less|owner|director|directors|shareholders?)$/i.test(name)) return null
-  return { name, kind: m[2].trim() }
-}
-
-export const personKey = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
-
 /** The names with a "<Name> - Share of Profit" line on the balance sheet: beneficiaries, so related (Gabby, 25 Nov 2026). */
 export function profitShareNames(labels: string[]): Set<string> {
   return new Set(labels.flatMap((l) => {
@@ -208,9 +143,8 @@ const NET_PROFIT: RegExp[] = [
 const TOTAL_CURRENT_ASSETS: RegExp[] = [/^total current assets$/i]
 const TOTAL_NON_CURRENT_ASSETS: RegExp[] = [/^total non[- ]?current assets$/i]
 const TOTAL_ASSETS: RegExp[] = [/^total assets$/i]
-/** Drawings: money taken out by the owner or a director, printed under equity (Gabby, 18 Nov 2026). */
+/** Drawings: money taken out by the owner or a director (Gabby, 18 Nov 2026). */
 const DRAWINGS = /\bdrawings?\b/i
-export const DRAWINGS_HINT = 'Money taken out by the owner (printed under Equity)'
 
 /** Asset sections by kind, for a balance sheet that prints no "Total current assets" (a Xero layout: "Bank", "Fixed Assets"). */
 const CURRENT_SECTION = /^(bank|bank accounts|cash|cash (and|&) cash equivalents|current assets|receivables|trade receivables|debtors|inventor(y|ies)|stock( on hand)?)$/i
@@ -258,16 +192,24 @@ export function assetSectionTotals(bs: ComparisonRow[], columns: number): { curr
     const sum = sectionTotals.reduce((s, r) => s + (cents(r.cells[i].value) ?? 0), 0)
     // Bank printed as its own section beside Current Assets (Xero): current assets are both
     // (Gabby, 25 Nov 2026: FY2026 18,326.75 + 26,925.93 = 45,252.68), never "Total Current Assets" alone.
-    const proven = allKnown && cur.length >= 1 && non.length === 1 && sum === cents(total.cells[i].value)
+    // Several non-current sections too ("Fixed Assets" and "Non-current Assets", Aziz Hoque, 28 Nov 2026):
+    // added up, when every section together adds up exactly to the printed Total Assets.
+    const proven = allKnown && cur.length >= 1 && non.length >= 1 && sum === cents(total.cells[i].value)
     if (proven) {
       const names = (rows: ComparisonRow[]) => rows.map((r) => `“${r.label.trim()}”`).join(' and ')
-      const one = cur.length === 1
+      const one = cur.length === 1 && non.length === 1
       const curRule = one
         ? `From ${names(cur)} and ${names(non)}, which add up to the printed Total Assets.`
-        : `From ${names(cur)}, added up: with ${names(non)} they add up to the printed Total Assets.`
-      const nonRule = one ? curRule : `From ${names(non)}: with ${names(cur)} it adds up to the printed Total Assets.`
+        : cur.length > 1
+          ? `From ${names(cur)}, added up: with ${names(non)} they add up to the printed Total Assets.`
+          : `From ${names(cur)}: with ${names(non)} it adds up to the printed Total Assets.`
+      const nonRule = one
+        ? curRule
+        : non.length > 1
+          ? `From ${names(non)}, added up: with ${names(cur)} they add up to the printed Total Assets.`
+          : `From ${names(non)}: with ${names(cur)} it adds up to the printed Total Assets.`
       for (const r of cur) add(current, { rowKey: r.key, rule: curRule, possible: false })
-      add(nonCurrent, { rowKey: non[0].key, rule: nonRule, possible: false })
+      for (const r of non) add(nonCurrent, { rowKey: r.key, rule: nonRule, possible: false })
     } else {
       const why = 'An asset section total; its sections do not add up exactly to the printed Total Assets (or are not clearly current or non-current), so it is not used on its own.'
       for (const r of cur) add(current, { rowKey: r.key, rule: why, possible: true })
@@ -335,10 +277,14 @@ export function bestPerLayout(rows: ComparisonRow[], rules: RegExp[], columns: n
   return chosen.map((r) => r.key)
 }
 
-export function suggestMapping(comparison: PrintedComparison, names: RelatedNames = {}): Suggestions {
+export function suggestMapping(comparison: PrintedComparison, names: RelatedNames = {}, { unknownPersons = true }: { unknownPersons?: boolean } = {}): Suggestions {
   const detailed = suggestMappingWithRules(comparison, names)
-  // Lines offered only (possibleOnly) are never a suggestion: staff choose them (autoMapping.ts).
-  return Object.fromEntries(Object.entries(detailed).map(([m, lines]) => [m, lines.filter((l) => !l.possibleOnly).map((l) => l.rowKey)])) as Suggestions
+  // Lines offered only (possibleOnly) are never a suggestion: staff choose them (autoMapping.ts). Loans
+  // naming someone who is not the client or a director: "Possible line — use it?" only, never a figure
+  // on the comparison page (unknownPersons false; Aziz Hoque, 28 Nov 2026).
+  return Object.fromEntries(
+    Object.entries(detailed).map(([m, lines]) => [m, lines.filter((l) => !l.possibleOnly && (unknownPersons || !l.unknownPerson)).map((l) => l.rowKey)]),
+  ) as Suggestions
 }
 
 /** A suggested line and the dictionary rule that matched it, in plain English (logged with an auto-selection). */
@@ -375,6 +321,8 @@ export function beneficiaryNames(labels: string[]): string[] {
 /** Whether a balance sheet line is a related-party loan, and why: null when it is not one. */
 export function relatedLoanReason(label: string, { directors = [], parties = [] }: RelatedNames): string | null {
   if (FINANCE_LINE.test(label)) return null
+  // Super owed for a director ("Director Superannuation Payable", Aziz Hoque, 28 Nov 2026) is not a loan account.
+  if (SUPER.test(label)) return null
   if (FUNDS_LOANED.test(label)) return '“Funds loaned to …” is money lent to the business.'
   if (NOT_A_LOAN.test(label)) return null
   if (LOANISH.test(label) && namesParty(label, parties)) return 'A loan line naming the client, the trust or the trustee company on file.'
@@ -430,17 +378,16 @@ export function suggestMappingWithRules(comparison: PrintedComparison, names: Re
     }
     return 0
   }
+  // A loan naming nobody ("Loan", "Loans 2019", "Other Loan"): never chosen automatically, only offered
+  // on the side its section and sign say (rulebook rule 4; the user, 28 Nov 2026).
   const unnamedLoan = (r: ComparisonRow) => UNNAMED_LOAN.test(r.label.trim()) && !NOT_A_LOAN.test(r.label) && !EQUIPMENT_OR_LENDER.test(r.label)
   const owedTo = (r: ComparisonRow) =>
-    (isAsset(r) && latest(r) >= 0 && ((related(r) && (LOAN_OWED_TO.test(r.label) || DIRECTOR_MONEY.test(r.label))) || unnamedLoan(r))) ||
-    (isLiability(r) && latest(r) < 0 && (related(r) || unnamedLoan(r)))
-  // Old reader: an unnamed loan under liabilities is the director's, owed by the company.
+    !unnamedLoan(r) &&
+    ((isAsset(r) && latest(r) >= 0 && related(r) && (LOAN_OWED_TO.test(r.label) || DIRECTOR_MONEY.test(r.label))) || (isLiability(r) && latest(r) < 0 && related(r)))
   // "Funds loaned to the trust" under liabilities is owed by it, whatever the sign.
   const fundsLoaned = (r: ComparisonRow) => isLiability(r) && FUNDS_LOANED.test(r.label)
   const owedBy = (r: ComparisonRow) =>
-    fundsLoaned(r) ||
-    (isLiability(r) && latest(r) >= 0 && (related(r) || unnamedLoan(r))) ||
-    (isAsset(r) && latest(r) < 0 && (related(r) || unnamedLoan(r)))
+    fundsLoaned(r) || (!unnamedLoan(r) && ((isLiability(r) && latest(r) >= 0 && related(r)) || (isAsset(r) && latest(r) < 0 && related(r))))
   // One account per person (Gabby, 25 Nov 2026): a name printed with two or more of its own account
   // lines ("Matthew Trow - Drawings", "- Share of Profit", "- Capital Introduced") is one director loan
   // account, its lines added up (mapping.ts nets them per year, never across people). A related name
@@ -475,13 +422,15 @@ export function suggestMappingWithRules(comparison: PrintedComparison, names: Re
   }
   const personReceivable = pick(personTo)
   const personPayable = pick(personBy)
-  // Drawings naming nobody ("Owner A Drawings"): offered only, never selected (Gabby, 25 Nov 2026).
-  const unnamedDrawings = (r: ComparisonRow) => DRAWINGS.test(r.label) && !personAccount(r.label) && !namesDirector(r.label, directors) && !namesParty(r.label, parties)
+  // Drawings naming nobody ("Owner A Drawings"): offered only, never selected (Gabby, 25 Nov 2026; rulebook rule 4).
+  const unnamedDrawings = (r: ComparisonRow) =>
+    DRAWINGS.test(r.label) && neverAutomatic(r.label, namesDirector(r.label, directors) || namesParty(r.label, parties)) !== null
   const loanReceivable = [...personReceivable, ...pick(lines.filter((r) => owedTo(r) && !fundsLoaned(r) && !unnamedDrawings(r)))]
   const loanPayable = [...personPayable, ...pick(lines.filter((r) => owedBy(r) && !unnamedDrawings(r)))]
   const creditCards = pick(lines.filter((r) => isLiability(r) && CREDIT_CARD.test(r.label)))
   const overdraft = pick(lines.filter((r) => isLiability(r) && (OVERDRAFT.test(r.label) || under(r, OVERDRAFT) || BANK_ACCOUNT.test(r.label.trim()))))
-  const cashLoans = pick(lines.filter((r) => isLiability(r) && FINANCE.test(r.label)))
+  // A bare "Loan" names no lender: a possible director loan line, never bank finance ("Other Loan" stays finance).
+  const cashLoans = pick(lines.filter((r) => isLiability(r) && FINANCE.test(r.label) && !(unnamedLoan(r) && !/^other\b/i.test(r.label.trim()))))
   const trade = pick(lines.filter((r) => isLiability(r) && TRADE.test(r.label)))
   // CVL meanings last, so they never take a line from an SBR meaning above.
   const cashAtBank = pick(lines.filter((r) => isAsset(r) && (CASH_AT_BANK.test(r.label) || BANK_ACCOUNT.test(r.label.trim())) && !CASH_ON_HAND.test(r.label)))
@@ -519,20 +468,17 @@ export function suggestMappingWithRules(comparison: PrintedComparison, names: Re
     total_non_current_assets: [...new Set([...bestPerDocument(bs, TOTAL_NON_CURRENT_ASSETS, n), ...sections.nonCurrent.filter((l) => !l.possible).map((l) => l.rowKey)])],
     total_assets: bestPerDocument(bs, TOTAL_ASSETS, n),
   }
-  // Lines offered, never auto-selected: section totals the statement's arithmetic does not prove,
-  // and drawings naming nobody (money taken out by the owner), on the side the one sign-aware section
-  // rule puts them (mapping.ts readLoanLine, 24 Nov 2026): positive under liabilities or equity is a
-  // Credit ("Owner A Drawings 44,952.22" in Equity), negative there a Debit; the reverse under assets.
-  const creditSide = (r: ComparisonRow) => under(r, /liabilit/) || (/\bequity\b|\bcapital\b|\bfunds\b|\breserves\b/.test(pathText(r)) && !under(r, /asset/))
-  const drawingsDebit = (r: ComparisonRow) => (creditSide(r) ? latest(r) <= 0 : latest(r) >= 0)
-  const drawingsLines = bs.filter((r) => r.style === 'line' && printedAnywhere(r) && DRAWINGS.test(r.label) && !keys_taken(r.key))
+  // Lines offered, never auto-selected (rulebook rule 4): section totals the statement's arithmetic does
+  // not prove; drawings naming nobody ("Owner A Drawings") and loans naming nobody ("Loan"), each on the
+  // side its section and sign say in its newest year, with the hint generated from them.
+  const ownerLines = bs.filter((r) => r.style === 'line' && printedAnywhere(r) && !keys_taken(r.key) && (unnamedDrawings(r) || ((isLiability(r) || isAsset(r)) && unnamedLoan(r))))
+  const offeredOn = (side: 'debit' | 'credit') =>
+    ownerLines.filter((r) => sideOf(r, latest(r)) === side).map((r) => ({ rowKey: r.key, why: `${neverAutomatic(r.label, false) ?? ''} ${sideHint(r, latest(r))}`.trim() }))
   const offered: Partial<Record<Meaning, { rowKey: string; why: string }[]>> = {
     total_current_assets: sections.current.filter((l) => l.possible).map((l) => ({ rowKey: l.rowKey, why: l.rule })),
     total_non_current_assets: sections.nonCurrent.filter((l) => l.possible).map((l) => ({ rowKey: l.rowKey, why: l.rule })),
-    loan_receivable: [...personOffered, ...drawingsLines.filter(drawingsDebit).map((r) => ({ rowKey: r.key, why: DRAWINGS_HINT }))],
-    loan_payable: drawingsLines
-      .filter((r) => !drawingsDebit(r))
-      .map((r) => ({ rowKey: r.key, why: `Drawings printed as a positive amount under ${r.path.filter((p) => p.trim()).at(-1) ?? 'the balance sheet'}: owed by the company (Credit).` })),
+    loan_receivable: [...personOffered, ...offeredOn('debit')],
+    loan_payable: offeredOn('credit'),
   }
   const sectionRule = new Map([...sections.current, ...sections.nonCurrent].map((l) => [l.rowKey, l.rule]))
   const byKey = new Map([...bs, ...pl].map((r) => [r.key, r]))

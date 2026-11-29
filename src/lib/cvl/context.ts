@@ -1,8 +1,9 @@
 import type { getSupabaseServerClient } from '@/lib/supabase/server'
 import { loadPrintedComparison } from '@/lib/printed/store'
-import { loadMapping, withAutoMapping } from '@/lib/printed/mappingStore'
-import { columnSourceLabel, resolveMeaning, type MappedLine, type MappingEntry } from '@/lib/printed/mapping'
-import type { PrintedComparison } from '@/lib/printed/compare'
+import type { MappedLine } from '@/lib/printed/mapping'
+import { keyFiguresFor, loadKeyFigureInputs } from '@/lib/keyFigures/store'
+import { latestBalanceSheetFrom } from '@/lib/keyFigures/views'
+import type { KeyFigures } from '@/lib/keyFigures/engine'
 import type { Meaning } from '@/lib/printed/meanings'
 import { loadAtoAccounts, type AtoAccountsOverview } from '@/lib/analysis/atoAccount/store'
 import { readSavedCreditors, type CreditorRow } from '@/lib/sbr/creditors'
@@ -93,24 +94,16 @@ const BALANCE_SHEET_MEANINGS: Meaning[] = [
   'loan_receivable', 'loan_payable', 'ato_debt', 'income_tax_payable', 'credit_cards', 'cash_loans', 'bank_overdraft', 'trade_suppliers',
 ]
 
-/** The confirmed lines for each meaning in the latest balance sheet column that prints anything. Pure. */
-export function latestBalanceSheet(comparison: PrintedComparison, mapping: MappingEntry[]): Partial<Record<Meaning, BalanceSheetFigure>> {
-  const bs = comparison.tables.find((t) => t.kind === 'balance_sheet')
-  const index = bs ? [...comparison.columns.keys()].reverse().find((i) => bs.rows.some((r) => r.cells[i].printed)) : undefined
-  if (index === undefined) return {}
-  const statement = columnSourceLabel(comparison.columns[index])
-  const out: Partial<Record<Meaning, BalanceSheetFigure>> = {}
-  for (const meaning of BALANCE_SHEET_MEANINGS) {
-    const r = resolveMeaning(comparison, mapping, meaning)
-    const year = r.years[index]
-    if (r.status !== 'mapped' || !year || year.value === null) continue
-    out[meaning] = { amount: Math.round(year.value * 100) / 100, lines: year.lines, statement }
-  }
-  return out
+/**
+ * Each meaning's figure in the latest balance sheet column, from the key-figures result (Stage 3: the
+ * forms read it, never work a figure out; a year still being prepared gives none). Pure.
+ */
+export function latestBalanceSheet(keyFigures: KeyFigures): Partial<Record<Meaning, BalanceSheetFigure>> {
+  return latestBalanceSheetFrom(keyFigures, BALANCE_SHEET_MEANINGS)
 }
 
 export async function loadCvlContext(supabase: ServerClient, clientId: string): Promise<CvlContext> {
-  const [client, company, extract, accountant, comparison, stored, atoAccounts, prediction, settings] = await Promise.all([
+  const [client, company, extract, accountant, comparison, atoAccounts, prediction, settings] = await Promise.all([
     supabase.from('clients').select('name, email, phone').eq('id', clientId).single(),
     supabase.from('company_details').select('*').eq('client_id', clientId).maybeSingle(),
     supabase
@@ -124,14 +117,13 @@ export async function loadCvlContext(supabase: ServerClient, clientId: string): 
     // Stored reads only: statements are read (once) when the comparison page is
     // opened. Reading here would parse PDFs again on every form open.
     loadPrintedComparison(supabase, clientId),
-    loadMapping(supabase, clientId),
     loadAtoAccounts(supabase, clientId),
     supabase.from('sbr_outcome_predictions').select('creditors').eq('client_id', clientId).maybeSingle(),
     loadCvlSettings(supabase),
   ])
-  // Staff choices, and the auto-selections for the rest (printed/autoMapping.ts).
-  const [{ mapping }, directorAddresses] = await Promise.all([
-    withAutoMapping(supabase, clientId, comparison, stored),
+  // The key figures from the stored result (key_figure_snapshots, 0068): the same result the SBR pages read.
+  const [keyFigures, directorAddresses] = await Promise.all([
+    loadKeyFigureInputs(supabase, clientId, { loaded: comparison }).then(async (inputs) => (await keyFiguresFor(supabase, clientId, inputs)).result),
     loadDirectorAddresses(supabase, extract.data?.file_path ?? null),
   ])
   const c = company.data
@@ -167,7 +159,7 @@ export async function loadCvlContext(supabase: ServerClient, clientId: string): 
           email: accountant.data.email_address,
         }
       : null,
-    balanceSheet: latestBalanceSheet(comparison.comparison, mapping),
+    balanceSheet: latestBalanceSheet(keyFigures),
     atoAccounts,
     sbrCreditors: readSavedCreditors(prediction.data?.creditors ?? null)?.rows ?? [],
     settings,

@@ -8,6 +8,9 @@ import type { PrintedRead } from '@/lib/printed/types'
 import { autoMapping } from '@/lib/printed/autoMapping'
 import { suggestMapping } from '@/lib/printed/dictionary'
 import { headlineRows } from '@/lib/printed/headline'
+import type { Meaning } from '@/lib/printed/meanings'
+import { resolveKeyFigures } from '@/lib/keyFigures/engine'
+import { checkInvariants } from '@/lib/keyFigures/invariants'
 import { comparisonProof } from '@/lib/printed/proof'
 import { PDF_DIR, PRINTED_DIR, readExpected, readManifest, type ExpectedDocument } from './regression'
 
@@ -186,6 +189,16 @@ interface AnswerKey {
   headline?: { key: string; values: Record<string, number>; note?: string }[]
   badges?: Record<string, string[]>
   names?: { directors?: string[]; parties?: string[] }
+  /** Headline cells that must show "—" (no figure), by headline key. */
+  blank?: Partial<Record<string, string[]>>
+  /** Lines staff chose, by meaning and printed label (all rows with that label), as the client's page has them. */
+  staff?: Partial<Record<string, string[]>>
+  /** The prediction's inputs from the latest balance sheet (the key-figures engine): a number, or null for "not identified". */
+  prediction?: Partial<Record<'directorLoanReceivable' | 'directorLoanPayable' | 'atoDebt', number | null>>
+  /** Possible lines ("use it?") per key figure, by printed label: offered, never counted. */
+  possible?: Partial<Record<string, string[]>>
+  /** The possible lines offered beside the prediction's director loan input (the latest balance sheet), by label. */
+  predictionPossible?: string[]
 }
 
 it('matches every client answer key', async () => {
@@ -215,18 +228,65 @@ it('matches every client answer key', async () => {
         else if (typeof want === 'number' ? typeof got !== 'number' || Math.abs(got - want) > 0.005 : got !== null) misses.push(`${column} "${f.label}": ${fmt(got)}, answer key ${fmt(want)}`)
       }
     }
-    if (key.headline?.length) {
+    if (key.headline?.length || key.prediction || key.possible) {
       const names = key.names ?? {}
-      const auto = autoMapping(comparison, [], names)
-      const rows = headlineRows(comparison, auto.entries, suggestMapping(comparison, names), { status: 'none', cells: [] })
-      for (const h of key.headline) {
+      const bs = comparison.tables.flatMap((t) => t.rows)
+      const staff = Object.entries(key.staff ?? {}).flatMap(([meaning, labels]) =>
+        bs
+          .filter((r) => r.style !== 'heading' && (labels ?? []).includes(r.label.trim()))
+          .map((r) => ({ meaning: meaning as Meaning, rowKey: r.key, label: r.label, nonePrinted: false, confirmedBy: 'staff', confirmedAt: '2026-11-28T00:00:00Z' })),
+      )
+      const auto = autoMapping(comparison, staff, names)
+      const mapping = [...staff, ...auto.entries]
+      // Today's comparison page (headline.ts) AND the key-figures engine: both must give the answer key.
+      const rows = headlineRows(comparison, mapping, suggestMapping(comparison, names, { unknownPersons: false }), { status: 'none', cells: [] })
+      const engine = resolveKeyFigures({ comparison, mapping, possible: auto.possible, names })
+      // The consistency checks (keyFigures/invariants.ts): every one must pass on an answer-key client.
+      for (const f of checkInvariants(engine, comparison).failures) {
+        checked++
+        misses.push(`check ${f.check}${f.period ? ` ${f.period}` : ''}: ${f.detail}`)
+      }
+      for (const h of key.headline ?? []) {
         const row = rows.find((r) => r.key === h.key)
         for (const [column, want] of Object.entries(h.values)) {
           checked++
           const cell = row?.cells[at(column)]
           if (cell?.kind !== 'value' || Math.abs(cell.value - want) > 0.005) misses.push(`${column} headline ${h.key}: ${cell?.kind === 'value' ? cell.value : cell?.kind}, answer key ${want}`)
           else if (h.note && cell.note !== h.note) misses.push(`${column} headline ${h.key}: note ${fmt(cell.note)}, answer key ${fmt(h.note)}`)
+          checked++
+          const e = engine.figures[h.key as Meaning]?.cells[column]
+          if (typeof e?.value !== 'number' || Math.abs(e.value - want) > 0.005) misses.push(`${column} engine ${h.key}: ${e?.value ?? e?.status}, answer key ${want}`)
         }
+      }
+      for (const [hkey, columns] of Object.entries(key.blank ?? {})) {
+        const row = rows.find((r) => r.key === hkey)
+        for (const column of columns ?? []) {
+          checked++
+          const cell = row?.cells[at(column)]
+          if (cell?.kind !== 'blank') misses.push(`${column} headline ${hkey}: ${cell?.kind === 'value' ? cell.value : cell?.kind}, answer key "—"`)
+          checked++
+          const e = engine.figures[hkey as Meaning]?.cells[column]
+          if (e?.value !== null) misses.push(`${column} engine ${hkey}: ${e?.value}, answer key "—"`)
+        }
+      }
+      for (const [input, want] of Object.entries(key.prediction ?? {})) {
+        checked++
+        const got = engine.prediction[input as keyof typeof engine.prediction]
+        const value = typeof got === 'object' && got && 'value' in got ? got.value : undefined
+        if (want === null ? value !== null : typeof value !== 'number' || Math.abs(value - want) > 0.005) {
+          misses.push(`prediction ${input}: ${value ?? (typeof got === 'object' && got && 'message' in got ? got.message : 'none')}, answer key ${want}`)
+        }
+      }
+      if (key.predictionPossible) {
+        checked++
+        const got = [...new Set(engine.prediction.directorLoanReceivable.possible.map((p) => p.label))].sort()
+        if (fmt(got) !== fmt([...key.predictionPossible].sort())) misses.push(`prediction possible lines: ${fmt(got)}, answer key ${fmt(key.predictionPossible)}`)
+      }
+      for (const [meaning, labels] of Object.entries(key.possible ?? {})) {
+        checked++
+        // By label, once each: a label printed in several layouts is one line to staff.
+        const got = [...new Set((engine.figures[meaning as Meaning]?.possible ?? []).map((p) => p.label))].sort()
+        if (fmt(got) !== fmt([...(labels ?? [])].sort())) misses.push(`possible ${meaning}: ${fmt(got)}, answer key ${fmt(labels)}`)
       }
     }
     const proofs = comparisonProof(comparison)

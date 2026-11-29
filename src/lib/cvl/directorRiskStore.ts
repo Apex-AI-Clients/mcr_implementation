@@ -4,8 +4,8 @@ import { storedUnparsedDateRows, type AtoAccountsOverview } from '@/lib/analysis
 import { unparsedDateRows } from '@/lib/analysis/config'
 import type { SuperGuaranteeSummary } from '@/lib/analysis/atoAccount/superGuarantee'
 import { loadPrintedComparison } from '@/lib/printed/store'
-import { loadMapping, withAutoMapping } from '@/lib/printed/mappingStore'
-import { resolveMeaning } from '@/lib/printed/mapping'
+import { keyFiguresFor, loadKeyFigureInputs } from '@/lib/keyFigures/store'
+import { loanResolverFrom } from '@/lib/keyFigures/views'
 import { summariseNotices } from '@/lib/dpn/summary'
 import type { DpnPanelData } from '@/lib/dpn/view'
 import {
@@ -44,7 +44,7 @@ export async function loadDirectorRisk(
   { dpn, atoAccounts }: { dpn: DpnPanelData; atoAccounts: AtoAccountsOverview },
 ): Promise<DirectorRiskData> {
   const sgIds = atoAccounts.accounts.filter((a) => a.kind === 'super_guarantee').map((a) => a.id)
-  const [{ data: lodgement }, { data: sgRows }, comparison, stored] = await Promise.all([
+  const [{ data: lodgement }, { data: sgRows }, comparison] = await Promise.all([
     supabase
       .from('lodgement_analyses')
       // All columns: the unread-date count (0048) where it exists.
@@ -57,9 +57,9 @@ export async function loadDirectorRisk(
       ? supabase.from('ato_account_analyses').select('*').in('id', sgIds)
       : Promise.resolve({ data: [] as { account_label: string; summary: unknown; rows: unknown; unparsed_date_rows?: number }[] }),
     loadPrintedComparison(supabase, clientId),
-    loadMapping(supabase, clientId),
   ])
-  const { mapping } = await withAutoMapping(supabase, clientId, comparison, stored)
+  // The director loan accounts from the stored key-figures result (key_figure_snapshots, 0068).
+  const keyFigures = (await keyFiguresFor(supabase, clientId, await loadKeyFigureInputs(supabase, clientId, { loaded: comparison }))).result
 
   // Today's code over the saved rows, as the lodgement report does.
   const fresh = lodgement ? reanalyseStoredRows(lodgement.rows) : null
@@ -98,7 +98,7 @@ export async function loadDirectorRisk(
     potential,
     activityStatement: lodgement ? { label: lodgement.statement_label, analysedAt: lodgement.analysed_at } : null,
     sgAccounts: (sgRows ?? []).map((r) => r.account_label),
-    loans: directorLoanHistory((meaning) => resolveMeaning(comparison.comparison, mapping, meaning)),
+    loans: directorLoanHistory(loanResolverFrom(keyFigures)),
     totalAtoDebt: unreadable.length > 0 || asHeld ? null : atoAccounts.totalDebt,
     accounts: atoAccounts.accounts.map((a) => ({ label: a.label, balance: a.balance, balanceDate: a.balanceDate, unparsedDateRows: a.unparsedDateRows })),
     unreadable,

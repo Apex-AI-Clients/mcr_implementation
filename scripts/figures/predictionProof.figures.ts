@@ -1,6 +1,6 @@
 import { it, vi } from 'vitest'
 import { createHash } from 'crypto'
-import { existsSync, readFileSync, writeFileSync } from 'fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs'
 import path from 'path'
 import { createClient, type SupabaseClient } from '@supabase/supabase-js'
 import { NextRequest } from 'next/server'
@@ -83,6 +83,14 @@ vi.mock('@/lib/analysis/config', async (importOriginal) => {
   }
 })
 
+// ONE DATE for "days since last payment" in a pair of runs (the user, 29 Nov 2026): PROOF_AS_OF=YYYY-MM-DD,
+// else the compared run's date, else today (Sydney). Recorded in the run, so a diff shows only code or data.
+const pinned = vi.hoisted(() => ({ asOf: null as string | null }))
+vi.mock('@/lib/dpn/view', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/dpn/view')>()
+  return { ...actual, sydneyToday: (now?: Date) => pinned.asOf ?? actual.sydneyToday(now) }
+})
+
 vi.mock('@/lib/supabase/server', () => ({
   getSupabaseServerClient: () => readOnlyClient,
   getSupabaseAuthClient: async () => ({
@@ -144,6 +152,33 @@ function lodgementTable<T extends object>(builder: T): T {
 }
 
 const WRITES = new Set(['insert', 'upsert', 'update', 'delete'])
+
+/** The run starts now: a version not yet seen here reads as first seen at the start of the run, as the first load after a deploy records it. */
+const RUN_STARTED = new Date().toISOString()
+
+/** reader_releases with every write blocked: a version with no row reads as released at RUN_STARTED (what a deploy's first load stores). */
+function releasesTable<T extends object>(builder: T): T {
+  const wrap = (b: object): object =>
+    new Proxy(b, {
+      get(t, p) {
+        const value = Reflect.get(t, p)
+        if (p === 'then' && typeof value === 'function') {
+          return (ok: (v: unknown) => unknown, fail?: (e: unknown) => unknown) =>
+            (value as (a: unknown, b?: unknown) => Promise<unknown>).call(
+              t,
+              (r: { data?: unknown; error?: unknown }) => ok(!r.error && r.data === null ? { ...r, data: { first_seen_at: RUN_STARTED } } : r),
+              fail,
+            )
+        }
+        if (typeof value !== 'function') return value
+        return (...args: unknown[]) => {
+          const out = (value as (...a: unknown[]) => unknown).apply(t, args)
+          return out && typeof out === 'object' ? wrap(out) : out
+        }
+      },
+    })
+  return wrap(builder) as T
+}
 const STORAGE_WRITES = new Set(['upload', 'update', 'remove', 'move', 'copy', 'createSignedUploadUrl', 'uploadToSignedUrl'])
 
 function bind<T extends object>(target: T, block: Set<string>): T {
@@ -165,7 +200,12 @@ function readOnly(client: SupabaseClient): SupabaseClient {
   return new Proxy(client, {
     get(t, p) {
       if (p === 'from') {
-        return (table: string) => (table === 'lodgement_analyses' ? lodgementTable(bind(t.from(table), WRITES)) : bind(t.from(table), WRITES))
+        return (table: string) =>
+          table === 'lodgement_analyses'
+            ? lodgementTable(bind(t.from(table), WRITES))
+            : table === 'reader_releases'
+              ? releasesTable(bind(t.from(table), WRITES))
+              : bind(t.from(table), WRITES)
       }
       if (p === 'rpc') {
         return () => {
@@ -204,7 +244,16 @@ it('re-runs every client lodgement analysis and prediction, read-only', async ()
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY
   if (!url || !key) throw new Error('NEXT_PUBLIC_SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY must be set in .env')
+  const runStarted = new Date().toISOString()
   const label = process.env.PROOF_LABEL?.trim()
+  {
+    const { sydneyToday } = await import('@/lib/dpn/view')
+    const compareLabel = process.env.PROOF_COMPARE?.trim()
+    const compareFile = compareLabel ? path.join('verified-figures', `proof-${compareLabel}.json`) : null
+    const compared = compareFile && existsSync(compareFile) ? (JSON.parse(readFileSync(compareFile, 'utf8')) as { asOf?: string }).asOf : undefined
+    pinned.asOf = process.env.PROOF_AS_OF?.trim() || compared || sydneyToday()
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(pinned.asOf)) throw new Error(`PROOF_AS_OF must be YYYY-MM-DD, not ${pinned.asOf}`)
+  }
   if (!label) throw new Error('Set PROOF_LABEL (e.g. before / after)')
   const raw = createClient(url, key, { auth: { autoRefreshToken: false, persistSession: false } })
   lodgementColumns.missing0048 = Boolean((await raw.from('lodgement_analyses').select('unparsed_date_rows').limit(1)).error)
@@ -244,6 +293,9 @@ it('re-runs every client lodgement analysis and prediction, read-only', async ()
 
   for (const [i, { id }] of (clients ?? []).entries()) {
     const alias = `c${String(i + 1).padStart(2, '0')}`
+    // PROOF_ONLY=c09,c14: only those clients (with PROOF_DUMP, to see what differs).
+    const only = process.env.PROOF_ONLY?.split(',').map((x) => x.trim()).filter(Boolean)
+    if (only?.length && !only.includes(alias)) continue
 
     // The lodgement analysis, as the upload run makes it: the newest activity statement CSV.
     let lodgement: ClientProof['lodgement']
@@ -290,6 +342,15 @@ it('re-runs every client lodgement analysis and prediction, read-only', async ()
       const json = (await res.json()) as Record<string, unknown>
       // The time it ran is the only thing expected to differ.
       delete json.computedAt
+      // A director-loan answer that differs from the figures is recorded with the time of this call
+      // (inputPrecedence.ts): the run's own clock, never the code's or the data's.
+      const override = json.directorLoanOverride as { setAt?: string } | null | undefined
+      if (override?.setAt && override.setAt >= runStarted) override.setAt = '(this run)'
+      // PROOF_DUMP=yes: each response as returned, under verified-figures/scratch-cvl/ (gitignored), to diff two runs.
+      if (process.env.PROOF_DUMP === 'yes') {
+        mkdirSync(path.join('verified-figures', 'scratch-cvl', `dump-${label}`), { recursive: true })
+        writeFileSync(path.join('verified-figures', 'scratch-cvl', `dump-${label}`, `${alias}-${open ? 'ungated' : 'gated'}.json`), JSON.stringify(json, null, 1))
+      }
       const p: PredictionProof = { status: res.status, hash: hash(json) }
       if (res.status === 200) {
         p.percent = json.predictedOutcomePercent as number
@@ -310,7 +371,7 @@ it('re-runs every client lodgement analysis and prediction, read-only', async ()
   }
 
   const file = path.join('verified-figures', `proof-${label}.json`)
-  writeFileSync(file, JSON.stringify({ takenAt: new Date().toISOString(), results }, null, 2) + '\n')
+  writeFileSync(file, JSON.stringify({ takenAt: new Date().toISOString(), asOf: pinned.asOf, results }, null, 2) + '\n')
   const values = Object.values(results)
   const statuses = values.reduce<Record<string, number>>((m, v) => {
     const k = v.prediction.status === 200 ? '200' : `${v.prediction.status} ${v.prediction.error}`
@@ -322,7 +383,7 @@ it('re-runs every client lodgement analysis and prediction, read-only', async ()
     m[k] = (m[k] ?? 0) + 1
     return m
   }, {})
-  out(`proof "${label}" (code ${tree}): ${values.length} clients; lodgement analysed ${values.filter((v) => v.lodgement.status === 'analysed').length}; predictions ${JSON.stringify(statuses)}; with the gate opened ${JSON.stringify(ungated)}; writes blocked: ${blocked.count}`)
+  out(`proof "${label}" (code ${tree}, counted to ${pinned.asOf}): ${values.length} clients; lodgement analysed ${values.filter((v) => v.lodgement.status === 'analysed').length}; predictions ${JSON.stringify(statuses)}; with the gate opened ${JSON.stringify(ungated)}; writes blocked: ${blocked.count}`)
 
   const against = process.env.PROOF_COMPARE?.trim()
   if (!against) return

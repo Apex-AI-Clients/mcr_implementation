@@ -1,7 +1,8 @@
 import { notFound, redirect } from 'next/navigation'
 import { getSupabaseServerClient } from '@/lib/supabase/server'
 import { loadPrintedComparison } from '@/lib/printed/store'
-import { applyAutoMapping, loadMapping, loadMappingChanges, loadRelatedNames } from '@/lib/printed/mappingStore'
+import { loadMappingChanges, loadRelatedNames } from '@/lib/printed/mappingStore'
+import { keyFiguresFor, loadKeyFigureInputs } from '@/lib/keyFigures/store'
 import { suggestMapping } from '@/lib/printed/dictionary'
 import { aiSummariesEnabled } from '@/lib/ai/openrouterClient'
 import { LineMappingClient } from './LineMappingClient'
@@ -22,14 +23,13 @@ export async function LineMappingView({ id, workspace }: ClientPageView) {
   const elsewhere = sharedPageRedirect(client, workspace, '/financials-comparison/mapping')
   if (elsewhere) redirect(elsewhere)
 
-  const [loaded, stored, names] = await Promise.all([
-    loadPrintedComparison(supabase, id, { readMissing: true }),
-    loadMapping(supabase, id),
-    loadRelatedNames(supabase, id),
-  ])
-  // Every meaning staff have not confirmed is auto-selected (autoMapping.ts); the log follows it.
+  const [loaded, names] = await Promise.all([loadPrintedComparison(supabase, id, { readMissing: true }), loadRelatedNames(supabase, id)])
   const { comparison } = loaded
-  const { mapping, possible } = await applyAutoMapping(supabase, id, loaded, stored, names)
+  // The choices as they stand (staff, then the rules / AI decisions), and the stored key-figures result kept
+  // current with them (key_figure_snapshots, 0068); the cards' figures come from the engine (previewFigure).
+  const inputs = await loadKeyFigureInputs(supabase, id, { loaded })
+  await keyFiguresFor(supabase, id, inputs)
+  const { mapping, possible } = inputs.effective
   const changes = await loadMappingChanges(supabase, id)
 
   return (

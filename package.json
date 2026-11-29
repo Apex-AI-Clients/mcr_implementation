@@ -22,6 +22,7 @@
     "figures:relodge": "vitest run --config vitest.figures.config.ts rerunLodgements",
     "ato:refile": "vitest run --config vitest.figures.config.ts refile",
     "figures:proof": "vitest run --config vitest.figures.config.ts predictionProof",
+    "release:diff": "vitest run --config vitest.figures.config.ts releaseDiff",
     "printed:dump": "vitest run --config vitest.printed.config.ts dump",
     "printed:check": "vitest run --config vitest.printed.config.ts check",
     "forms:check": "vitest run --config vitest.forms.config.ts check",

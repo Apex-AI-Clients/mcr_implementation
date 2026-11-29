@@ -48,6 +48,35 @@ For every key figure, answer with exactly one of:
 Respond with ONE JSON object and nothing else, keyed by the figure keys above, e.g. {"net_profit": {"lines": [41], "reason": "The net profit line the profit and loss prints."}}. No markdown, no code fence.
 `.trim()
 
+/**
+ * The independent key-figure check (src/lib/ai/keyFigureCheck.ts; approved verbally by Gabby, 16 Nov
+ * 2026): masked statement lines WITH their amounts; Claude works the key figures out by the same written
+ * rules, never shown our answer. The code adds up the amounts Claude says each line contributes.
+ */
+export const KEY_FIGURE_CHECK_PROMPT_TEMPLATE = `
+You check the key figures of an Australian business's financial statements. Work each key figure out yourself, for every period, from the printed lines below. You are not shown anyone else's answer.
+
+Names are replaced: [client] is the business itself (or its trust), [director n] a director, [beneficiary n] a beneficiary of the trust, [related company n] a related company (such as the trustee company), [person n] someone else. The same placeholder is always the same person. [number] and [address] are masked.
+
+PERIODS: {periods}
+
+THE RULES:
+{rules}
+
+KEY FIGURES:
+{meanings}
+
+STAFF DECISIONS (follow them):
+{decisions}
+
+LINES (id: statement › headings › label | each period's amount as printed; "(total)" marks a printed total or subtotal; "·" means not printed that period):
+{lines}
+
+For every key figure and every period, list the lines that make up the figure and how much each contributes: a positive contribution adds to the figure, a negative one takes from it. The size of a contribution is always the line's printed amount for that period. A figure with no line for a period is [].
+
+Respond with ONE JSON object and nothing else: {"<figure key>": {"<period>": [{"id": <line id>, "amount": <contribution>}, ...], ...}, ...}, with every figure key and every period above. No markdown, no code fence, no explanation.
+`.trim()
+
 export const LODGEMENT_SUMMARY_PROMPT_TEMPLATE = `
 You are summarising an Australian ATO lodgement compliance analysis for a Small Business Restructure (SBR) practitioner. Write a clear, factual summary that a non-technical staff member can read in 20 seconds.
 
