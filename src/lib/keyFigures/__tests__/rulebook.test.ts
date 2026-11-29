@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { chosenOnOtherSideNote, namesDirector, namesParty, neverAutomatic, personAccount, sideHint, sideOf } from '../rulebook'
+import { chosenOnOtherSideNote, namesDirector, namesParty, neverAutomatic, ownersOnRecord, personAccount, sideHint, sideOf } from '../rulebook'
 
 /** The one rulebook (29 Nov 2026). Synthetic labels. */
 
@@ -45,9 +45,26 @@ describe('rules 2 and 3: people and names', () => {
 describe('rule 4: never automatic', () => {
   it('lines naming nobody, and suspense', () => {
     for (const label of ['Loan', 'Loans', 'Loan 2019', 'Loan - 2023', 'Other Loan']) expect(neverAutomatic(label, false)).toMatch(/naming nobody/)
-    expect(neverAutomatic('Owner A Drawings', false)).toMatch(/Drawings naming nobody/)
+    expect(neverAutomatic('Drawings', false)).toMatch(/Drawings naming nobody/)
+    expect(neverAutomatic('Owner A Drawings', false)).toMatch(/owner account naming nobody/)
     expect(neverAutomatic('Suspense', false)).toMatch(/suspense/i)
     expect(neverAutomatic('Jane Example - Drawings', false)).toBeNull()
     expect(neverAutomatic('Loan - Director', false)).toBeNull()
+  })
+})
+
+describe('"Owner A" lines: the client’s own account only with a sole owner on record', () => {
+  it('counts the owners on record: directors, named shareholders, own-account lines, beneficiaries, a second owner account', () => {
+    expect(ownersOnRecord(['Pat Example'], ['Owner A Drawings', 'Cash at Bank'])).toEqual(['Pat Example'])
+    expect(ownersOnRecord([], ['Paid up Share Capital - Pat Example', 'Paid Up Share Capital - Sam Other'])).toEqual(['Pat Example', 'Sam Other'])
+    expect(ownersOnRecord(['Pat Example'], ['Pat Example - Drawings', 'Jo Sample - Share of Profit'])).toEqual(['Pat Example', 'Jo Sample'])
+    expect(ownersOnRecord(['Pat Example'], ['Owner A Drawings', 'Owner B Drawings'])).toHaveLength(2)
+    expect(ownersOnRecord([], ['Owner A Drawings'])).toEqual([])
+  })
+  it('automatic with one owner; a possible line with several, or none on record', () => {
+    expect(neverAutomatic('Owner A Drawings', false, ['Pat Example'])).toBeNull()
+    expect(neverAutomatic('Owner A Funds Introduced', false, ['Pat Example'])).toBeNull()
+    expect(neverAutomatic('Owner A Drawings', false, ['Pat Example', 'Sam Other'])).toBe('An owner account naming nobody, and the client has 2 directors or owners on record.')
+    expect(neverAutomatic('Owner A Drawings', false, [])).toBe('An owner account naming nobody, and no director or owner is on record.')
   })
 })

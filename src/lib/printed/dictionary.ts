@@ -1,6 +1,6 @@
 import type { ComparisonRow, PrintedComparison } from './compare'
 import type { Meaning } from './meanings'
-import { namesDirector, namesParty, neverAutomatic, personAccount, personKey, sideHint, sideOf, UNNAMED_LOAN } from '@/lib/keyFigures/rulebook'
+import { namesDirector, namesParty, neverAutomatic, OWNER_A_LINE, ownersOnRecord, personAccount, personKey, sideHint, sideOf, UNNAMED_LOAN } from '@/lib/keyFigures/rulebook'
 
 // Moved to the rulebook (src/lib/keyFigures/rulebook.ts, 29 Nov 2026); re-exported for the modules that import them here.
 export { namesDirector, namesParty, personAccount, personKey }
@@ -422,11 +422,22 @@ export function suggestMappingWithRules(comparison: PrintedComparison, names: Re
   }
   const personReceivable = pick(personTo)
   const personPayable = pick(personBy)
-  // Drawings naming nobody ("Owner A Drawings"): offered only, never selected (Gabby, 25 Nov 2026; rulebook rule 4).
+  // "Owner A" lines (Xero's owner account): the client's own account only when the client is the sole
+  // director/owner on record; otherwise offered (rulebook rule 4; the user, 29 Nov 2026).
+  const owners = ownersOnRecord(directors, bs.map((r) => r.label))
+  const ownerA = (r: ComparisonRow) => OWNER_A_LINE.test(r.label.trim())
+  const soleOwnerLine = (r: ComparisonRow) => ownerA(r) && owners.length === 1 && (isLiability(r) || isAsset(r) || EQUITY.test(section(r)))
+  // Drawings naming nobody: offered only, never selected (Gabby, 25 Nov 2026; rulebook rule 4).
   const unnamedDrawings = (r: ComparisonRow) =>
-    DRAWINGS.test(r.label) && neverAutomatic(r.label, namesDirector(r.label, directors) || namesParty(r.label, parties)) !== null
-  const loanReceivable = [...personReceivable, ...pick(lines.filter((r) => owedTo(r) && !fundsLoaned(r) && !unnamedDrawings(r)))]
-  const loanPayable = [...personPayable, ...pick(lines.filter((r) => owedBy(r) && !unnamedDrawings(r)))]
+    DRAWINGS.test(r.label) && neverAutomatic(r.label, namesDirector(r.label, directors) || namesParty(r.label, parties), owners) !== null
+  const loanReceivable = [
+    ...personReceivable,
+    ...pick(lines.filter((r) => (owedTo(r) && !fundsLoaned(r) && !unnamedDrawings(r) && !ownerA(r)) || (soleOwnerLine(r) && sideOf(r, latest(r)) === 'debit'))),
+  ]
+  const loanPayable = [
+    ...personPayable,
+    ...pick(lines.filter((r) => (owedBy(r) && !unnamedDrawings(r) && !ownerA(r)) || (soleOwnerLine(r) && sideOf(r, latest(r)) === 'credit'))),
+  ]
   const creditCards = pick(lines.filter((r) => isLiability(r) && CREDIT_CARD.test(r.label)))
   const overdraft = pick(lines.filter((r) => isLiability(r) && (OVERDRAFT.test(r.label) || under(r, OVERDRAFT) || BANK_ACCOUNT.test(r.label.trim()))))
   // A bare "Loan" names no lender: a possible director loan line, never bank finance ("Other Loan" stays finance).
@@ -471,9 +482,11 @@ export function suggestMappingWithRules(comparison: PrintedComparison, names: Re
   // Lines offered, never auto-selected (rulebook rule 4): section totals the statement's arithmetic does
   // not prove; drawings naming nobody ("Owner A Drawings") and loans naming nobody ("Loan"), each on the
   // side its section and sign say in its newest year, with the hint generated from them.
-  const ownerLines = bs.filter((r) => r.style === 'line' && printedAnywhere(r) && !keys_taken(r.key) && (unnamedDrawings(r) || ((isLiability(r) || isAsset(r)) && unnamedLoan(r))))
+  const ownerLines = bs.filter(
+    (r) => r.style === 'line' && printedAnywhere(r) && !keys_taken(r.key) && (unnamedDrawings(r) || ownerA(r) || ((isLiability(r) || isAsset(r)) && unnamedLoan(r))),
+  )
   const offeredOn = (side: 'debit' | 'credit') =>
-    ownerLines.filter((r) => sideOf(r, latest(r)) === side).map((r) => ({ rowKey: r.key, why: `${neverAutomatic(r.label, false) ?? ''} ${sideHint(r, latest(r))}`.trim() }))
+    ownerLines.filter((r) => sideOf(r, latest(r)) === side).map((r) => ({ rowKey: r.key, why: `${neverAutomatic(r.label, false, owners) ?? ''} ${sideHint(r, latest(r))}`.trim() }))
   const offered: Partial<Record<Meaning, { rowKey: string; why: string }[]>> = {
     total_current_assets: sections.current.filter((l) => l.possible).map((l) => ({ rowKey: l.rowKey, why: l.rule })),
     total_non_current_assets: sections.nonCurrent.filter((l) => l.possible).map((l) => ({ rowKey: l.rowKey, why: l.rule })),
@@ -487,6 +500,7 @@ export function suggestMappingWithRules(comparison: PrintedComparison, names: Re
     if (!r) return 'A loan account line.'
     const person = personRule.get(key)
     if (person) return person
+    if (soleOwnerLine(r)) return `The owner account of the sole director/owner on record (${owners[0]}). ${sideHint(r, latest(r))}`
     const why = relatedLoanReason(r.label, { directors, parties }) ?? 'A loan with no lender, vehicle or person named.'
     const side = isLiability(r) ? 'liabilities' : 'assets'
     const sign = latest(r) < 0 ? 'negative' : 'positive'
