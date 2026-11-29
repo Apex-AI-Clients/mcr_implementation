@@ -1,7 +1,9 @@
 import { notFound, redirect } from 'next/navigation'
 import { getSupabaseServerClient } from '@/lib/supabase/server'
 import { loadPrintedComparison } from '@/lib/printed/store'
-import { applyAutoMapping, loadMapping, loadRelatedNames } from '@/lib/printed/mappingStore'
+import { loadRelatedNames } from '@/lib/printed/mappingStore'
+import { computeKeyFigures, keyFiguresFor, loadKeyFigureInputs } from '@/lib/keyFigures/store'
+import { headlineRowsFrom } from '@/lib/keyFigures/views'
 import { suggestMapping } from '@/lib/printed/dictionary'
 import { loadVerifiedActivityAccounts } from '@/lib/ica/verifiedAccounts'
 import { icaHeadline } from '@/lib/ica/balanceAt'
@@ -25,17 +27,19 @@ export async function FinancialsComparisonView({ id, workspace, earlierYears }: 
   const elsewhere = sharedPageRedirect(client, workspace, '/financials-comparison')
   if (elsewhere) redirect(elsewhere)
 
-  const [loaded, stored, names, activity] = await Promise.all([
+  const [loaded, names, activity] = await Promise.all([
     loadPrintedComparison(supabase, id, { readMissing: true, comparativeYears: earlierYears }),
-    // Which printed lines mean what, as staff confirmed (migration 0034).
-    loadMapping(supabase, id),
     loadRelatedNames(supabase, id),
     // "ATO related debt – ICA": the verified activity statement account(s) (ica/balanceAt.ts).
     loadVerifiedActivityAccounts(supabase, id).catch(() => ({ status: 'held' as const, accounts: [] })),
   ])
-  // Every meaning staff have not confirmed is auto-selected (autoMapping.ts).
   const { comparison } = loaded
-  const { mapping, possible } = await applyAutoMapping(supabase, id, loaded, stored, names)
+  // The key figures from the stored result (key_figure_snapshots, 0068): the page shows it, never works a
+  // figure out. With earlier years shown the comparison has more columns: worked out for this view, not stored.
+  const inputs = await loadKeyFigureInputs(supabase, id, { loaded })
+  const keyFigures = earlierYears ? computeKeyFigures(inputs) : (await keyFiguresFor(supabase, id, inputs)).result
+  // The choices staff can change (the "Change" controls), beside the result.
+  const { mapping, possible } = inputs.effective
   const ica: IcaHeadline = {
     status: activity.status,
     cells: activity.status === 'ok' ? icaHeadline(activity.accounts, comparison.columns.map((c) => c.periodEnd)) : [],
@@ -52,7 +56,7 @@ export async function FinancialsComparisonView({ id, workspace, earlierYears }: 
         mapping={mapping}
         suggestions={suggestMapping(comparison, names, { unknownPersons: false })}
         possible={possible}
-        ica={ica}
+        rows={headlineRowsFrom(keyFigures, mapping, ica)}
       />
     </div>
   )

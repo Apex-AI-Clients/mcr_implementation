@@ -156,7 +156,7 @@ describe('Confirm key figures', () => {
     const ato = cardOf('ATO-related debt')
     await user.click(within(ato).getByRole('button', { name: 'Choose another' }))
     expect(within(ato).getAllByRole('checkbox').filter((c) => (c as HTMLInputElement).checked)).toHaveLength(2)
-    const total = within(ato).getByText('Total of the 2 lines ticked').parentElement!
+    const total = within(ato).getByText('The figure from the 2 lines ticked').parentElement!
     expect(total.textContent).toContain('25')
     expect(total.textContent).toContain('15')
   })

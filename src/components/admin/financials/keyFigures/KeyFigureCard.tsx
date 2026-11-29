@@ -14,7 +14,8 @@ import type { PossibleLine } from '@/lib/printed/autoMapping'
 import { formatPrinted } from '@/lib/printed/csv'
 import { isBeneficiaryAccount, isDiv7A } from '@/lib/printed/dictionary'
 import { KeyFigurePicker } from './KeyFigurePicker'
-import { YearValues, rowValues, totalsPerYear } from './YearValues'
+import { YearValues, rowValues } from './YearValues'
+import { previewFigure } from '@/lib/keyFigures/engine'
 import { dateText } from '@/lib/dates'
 
 export const shortDate = (iso: string) => dateText(iso)
@@ -164,7 +165,8 @@ export function KeyFigureCard({ clientId, comparison, meaning, entries, suggesti
         {lines.length > 1 && (
           <div className="px-3">
             <p className="text-[11px] font-medium text-foreground/70">Added up</p>
-            <YearValues columns={comparison.columns} values={totalsPerYear(lines, comparison.columns)} />
+            {/* The figure itself, from the key-figures engine (one account per person, sides by section and sign). */}
+            <YearValues columns={comparison.columns} values={previewFigure(comparison, [], meaning, lines.map((l) => l.key))} />
           </div>
         )}
         {missing > 0 && <p className="text-xs text-warning">A chosen line is no longer printed. Choose again.</p>}

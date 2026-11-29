@@ -8,7 +8,8 @@ import { describeLine, matchesSearch, pickerRows } from '@/lib/printed/picker'
 import { MEANING, type Meaning } from '@/lib/printed/meanings'
 import type { PrintedComparison } from '@/lib/printed/compare'
 import type { MappingSelection } from '@/lib/printed/mappingStore'
-import { YearValues, rowValues, totalsPerYear } from './YearValues'
+import { YearValues, rowValues } from './YearValues'
+import { previewFigure } from '@/lib/keyFigures/engine'
 
 interface Props {
   comparison: PrintedComparison
@@ -100,8 +101,9 @@ export function KeyFigurePicker({ comparison, meaning, current, currentNone = fa
 
       {info.multiple && chosenRows.length > 1 && (
         <div className="rounded border border-border/40 px-2 py-1.5">
-          <p className="text-[11px] font-medium text-foreground/70">Total of the {chosenRows.length} lines ticked</p>
-          <YearValues columns={comparison.columns} values={totalsPerYear(chosenRows, comparison.columns)} />
+          <p className="text-[11px] font-medium text-foreground/70">The figure from the {chosenRows.length} lines ticked</p>
+          {/* Previewed by the key-figures engine itself, as it will count them once saved. */}
+          <YearValues columns={comparison.columns} values={previewFigure(comparison, [], meaning, chosenRows.map((r) => r.key))} />
         </div>
       )}
 

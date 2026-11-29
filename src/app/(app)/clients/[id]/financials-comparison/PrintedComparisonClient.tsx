@@ -13,7 +13,7 @@ import type { Suggestions } from '@/lib/printed/dictionary'
 import type { PossibleLine } from '@/lib/printed/autoMapping'
 import type { Meaning } from '@/lib/printed/meanings'
 import type { PrintedComparison } from '@/lib/printed/compare'
-import { headlineCsv, headlineRows, type IcaHeadline } from '@/lib/printed/headline'
+import { headlineCsv, type HeadlineRow } from '@/lib/printed/headline'
 import { periodSheets } from '@/lib/printed/csv'
 
 /** Where the Cards / Table choice is kept (per browser). */
@@ -30,8 +30,8 @@ interface Props {
   suggestions: Suggestions
   /** Lines that look like a key figure the dictionary did not match (autoMapping.ts). */
   possible?: Partial<Record<Meaning, PossibleLine[]>>
-  /** "ATO related debt – ICA", per column (ica/balanceAt.ts). */
-  ica: IcaHeadline
+  /** The headline figures from the key-figures result (keyFigures/views.ts): shown, never worked out here. */
+  rows: HeadlineRow[]
   /** Showing the years printed only as a comparative column. */
   earlierYears?: boolean
 }
@@ -41,7 +41,7 @@ interface Props {
  * current period as the last column (Gabby, 16 Nov 2026). Above them, each year's proof and the
  * scanned figures to check; nothing below. Every figure has its ⓘ (file, page, printed line).
  */
-export function PrintedComparisonClient({ clientId, basePath = `/clients/${clientId}`, clientName, comparison, mapping, suggestions, possible = {}, ica, earlierYears = false }: Props) {
+export function PrintedComparisonClient({ clientId, basePath = `/clients/${clientId}`, clientName, comparison, mapping, suggestions, possible = {}, rows, earlierYears = false }: Props) {
   const router = useRouter()
   // Cards (the default) or Table, remembered in this browser (localStorage; a convenience only).
   const [view, setView] = useState<HeadlineView>('cards')
@@ -64,7 +64,6 @@ export function PrintedComparisonClient({ clientId, basePath = `/clients/${clien
   const [rereading, setRereading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const hasTables = comparison.tables.length > 0
-  const rows = headlineRows(comparison, mapping, suggestions, ica)
 
   async function reread() {
     setRereading(true)

@@ -60,11 +60,10 @@ import {
   type CreditorDebt,
   type IcaRow,
 } from '@/lib/sbr/creditorDebt'
-import { loadPrintedComparison } from '@/lib/printed/store'
-import { applyAutoMapping, loadDismissedLines, loadMapping, loadRelatedNames } from '@/lib/printed/mappingStore'
-import { directorLoanInput, type DirectorLoanInput } from '@/lib/sbr/directorLoan'
+import { keyFiguresFor, loadKeyFigureInputs } from '@/lib/keyFigures/store'
+import type { DirectorLoanInput } from '@/lib/sbr/directorLoan'
 import { staffAuthorName } from '@/lib/auth/staff'
-import { predictionFinancials, type PredictionFinancials } from '@/lib/printed/mapping'
+import type { PredictionFinancials } from '@/lib/printed/mapping'
 import {
   CREDITOR_KINDS,
   CREDITOR_LABEL_MAX,
@@ -238,18 +237,13 @@ export async function POST(req: NextRequest, { params }: Params) {
 
     // The financial figures: the printed lines staff confirmed (the readiness
     // gate above has made sure they did), on the latest balance sheet.
-    const [loaded, savedMapping, names, dismissed] = await Promise.all([
-      loadPrintedComparison(supabase, clientId),
-      loadMapping(supabase, clientId),
-      loadRelatedNames(supabase, clientId),
-      // Possible director loan lines staff turned down (migration 0062).
-      loadDismissedLines(supabase, clientId),
-    ])
-    // Staff choices, and the auto-selections for the rest (autoMapping.ts).
-    const { comparison } = loaded
-    const { mapping } = await applyAutoMapping(supabase, clientId, loaded, savedMapping, names)
-    const financials = predictionFinancials(comparison, mapping, names, dismissed)
-    const loan = directorLoanInput(financials)
+    // The financial figures from the stored key-figures result (key_figure_snapshots, 0068): the same result
+    // the prediction page shows; the route works no figure out itself. The readiness gate above has made
+    // sure the key figures are answered.
+    // Stored reads only, as before: reading PDFs is the page's or the analysis run's job.
+    const keyFigures = (await keyFiguresFor(supabase, clientId, await loadKeyFigureInputs(supabase, clientId, { readMissing: false }))).result
+    const financials = keyFigures.detail.financials
+    const loan = keyFigures.detail.directorLoan
 
     const missing: MissingPrerequisite[] = []
     if (!lodgement) {

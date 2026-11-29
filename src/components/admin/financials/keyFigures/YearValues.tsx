@@ -4,14 +4,6 @@ import type { ComparisonColumn, ComparisonRow } from '@/lib/printed/compare'
 
 const short = (c: ComparisonColumn) => (c.kind === 'annual' ? c.key : 'Current')
 
-/** Sum of the printed figures of several lines, per year; null where none prints. */
-export function totalsPerYear(rows: ComparisonRow[], columns: ComparisonColumn[]): (number | null)[] {
-  return columns.map((_, i) => {
-    const values = rows.flatMap((r) => (r.cells[i]?.printed && typeof r.cells[i].value === 'number' ? [r.cells[i].value as number] : []))
-    return values.length ? values.reduce((a, b) => a + b, 0) : null
-  })
-}
-
 /** One line's (or a total's) figure for every year, in a row: "FY2023 1,234 · FY2024 —". */
 export function YearValues({ columns, values, className }: { columns: ComparisonColumn[]; values: (number | string | null | undefined)[]; className?: string }) {
   return (

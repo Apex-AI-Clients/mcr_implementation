@@ -29,6 +29,19 @@ vi.mock('@/lib/printed/mapping', () => ({
     tradeSuppliers: null,
   })),
 }))
+// The route reads the stored key-figures result (keyFigures/store.ts): here, the financials above run
+// through the real directorLoanInput, as the engine does.
+vi.mock('@/lib/keyFigures/store', async () => {
+  const { predictionFinancials } = await import('@/lib/printed/mapping')
+  const { directorLoanInput } = await import('@/lib/sbr/directorLoan')
+  return {
+    loadKeyFigureInputs: vi.fn(async () => ({})),
+    keyFiguresFor: vi.fn(async () => {
+      const f = (predictionFinancials as unknown as () => Parameters<typeof directorLoanInput>[0])()
+      return { result: { detail: { financials: f, directorLoan: directorLoanInput(f), loanYears: [] } } }
+    }),
+  }
+})
 vi.mock('@/lib/sbr/icaRows', () => ({ loadIcaRows: vi.fn() }))
 vi.mock('@/lib/sbr/accuracy', () => ({ cachedLeaveOneOut: vi.fn(() => null) }))
 vi.mock('@/lib/sbr/historicalCases', () => ({
