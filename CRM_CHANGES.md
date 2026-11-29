@@ -1116,3 +1116,25 @@ Migration `0063_cvl_form_completions.sql` is written, **not applied**.
   on <date>", its "Fill in / Continue" button is off, its entry screen sends staff back to the file, and saving
   or resetting it is refused. "Unlock forms" (top right of the ASIC forms list, shown once any form is complete) makes
   every form editable again. "Download" stays.
+
+## Key figures: one engine, stored results, consistency checks, independent AI check (migration 0068) — 29 Nov 2026
+
+Migration `0068_key_figure_snapshots.sql` is written, **not applied** (apply before deploying this branch).
+
+- **One engine** (`src/lib/keyFigures/`): the rulebook (side by section and sign, one account per person, names matched
+  by name, never-automatic lines), the engine (every key figure × period, the prediction's inputs), and the stored
+  result (`key_figure_snapshots`), worked out again only when a document, a staff choice, the names on file or the
+  engine version changes. Every page, export and the prediction read it; a guard test fails if any module works a
+  key figure out itself.
+- **Consistency checks** on every result: the prediction's director loan = the comparison's latest Debit; cards = table
+  = Excel; current + non-current assets = total assets; each person's account adds up to their printed lines. A failed
+  check shows "Being prepared" (no error wording) and alerts the developer.
+- **Independent AI check** (`src/lib/ai/keyFigureCheck.ts`, `src/lib/keyFigures/aiCheck.ts`): after a statement upload,
+  re-read or staff choice (never on a page load), Claude works the key figures out from the printed lines with their
+  amounts, by the same written rules, without our answer; asked twice, only figures both answers agree on are
+  compared. Agree: shown. Disagree: "Being prepared" and an alert with both answers (line ids and masked labels only).
+  Unavailable: the engine's figures stand, and the alert log says the check did not run. On by default; kill switch
+  `KEY_FIGURE_AI_CHECK=off`; model `OPENROUTER_CHECK_MODEL` (default Sonnet 5.5).
+  Masked statement lines with amounts may be sent to Claude via OpenRouter (Anthropic only, no training, no logging) for the independent key-figure check. Approved verbally by Gabby on 16 Nov 2026.
+- **Release diff** (`npm run release:diff`): every client's key figures and prediction inputs before vs after the
+  code, counted to one date; any change needs approval before deploy.

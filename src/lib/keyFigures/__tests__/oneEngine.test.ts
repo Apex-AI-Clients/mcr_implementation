@@ -41,6 +41,7 @@ const AS_PRINTED: Record<string, string> = {
   'lib/scan/choices.ts': 'a staff choice between two readings of one scanned figure',
   'lib/scan/readScanned.ts': 'reads a scanned page',
   'lib/dpn/parse.ts': 'director penalty notices (not statements)',
+  'lib/ai/keyFigureCheck.ts': "sends each printed line's amounts to the independent AI check and checks Claude's contributions against them (never a figure shown)",
   'lib/cvl/entryMap.ts': 'the CVL forms\' own boxes (not statements)',
 }
 
