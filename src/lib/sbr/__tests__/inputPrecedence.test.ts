@@ -1,15 +1,10 @@
 import { describe, it, expect } from 'vitest'
 import {
-  changedNote,
   directorLoanFromAmount,
   directorLoanLabel,
   dpnNote,
   inputsChanged,
-  readDirectorLoanOverride,
-  recordDirectorLoanChange,
   resolveAtoDebt,
-  resolveDirectorLoan,
-  type LoanEvidence,
 } from '../inputPrecedence'
 
 /**
@@ -17,56 +12,10 @@ import {
  * staff set the value after it. Synthetic figures only.
  */
 
-const MAPPED_AT = '2026-10-20T09:00:00Z'
-
-const LOAN: LoanEvidence = {
-  detected: true,
-  amount: 120_000,
-  asOf: '2026-06-30',
-  lines: ['Loan - Related Parties'],
-  changedAt: MAPPED_AT,
-}
-
-describe('director loan at appointment', () => {
-  it('ticks Yes over a stale saved No when the balance sheet shows a loan, with a note', () => {
-    const r = resolveDirectorLoan(false, null, LOAN)
-    expect(r.value).toBe(true)
-    expect(r.note).toBe(
-      'Ticked Yes: the balance sheet at 30 Jun 2026 shows “Loan - Related Parties” $120,000 owed to the company (last prediction said No).',
-    )
-  })
-
-  it('keeps No when staff changed it after the mapping', () => {
-    const override = { value: false, setBy: 'Staff Member', setAt: '2026-10-21T10:00:00Z', amount: 120_000 }
-    const r = resolveDirectorLoan(false, override, LOAN)
-    expect(r).toEqual({ value: false, note: null, override })
-  })
-
-  it('keeps the override against the same amount, even when the statements were read again since', () => {
-    const override = { value: false, setBy: 'Staff Member', setAt: '2026-10-19T10:00:00Z', amount: 120_000 }
-    expect(resolveDirectorLoan(false, override, LOAN).value).toBe(false)
-  })
-
-  it('lets a changed balance sheet win over an older override', () => {
-    const override = { value: false, setBy: 'Staff Member', setAt: '2026-10-19T10:00:00Z', amount: 40_000 }
-    const r = resolveDirectorLoan(false, override, LOAN)
-    expect(r.value).toBe(true)
-    expect(r.override).toBeNull()
-  })
-
-  it('unticks a stale Yes when the balance sheet shows no loan', () => {
-    const r = resolveDirectorLoan(true, null, { ...LOAN, detected: false, amount: 0, lines: [] })
-    expect(r.value).toBe(false)
-    expect(r.note).toMatch(/^Unticked: the balance sheet at 30 Jun 2026 shows no loan owed to the company \(last prediction said Yes\)\.$/)
-  })
-
-  it("keeps staff's answer when the loan lines are not identified", () => {
-    expect(resolveDirectorLoan(true, null, { ...LOAN, detected: null, amount: 0, asOf: null, lines: [] })).toMatchObject({ value: true, note: null })
-  })
-
-  it('takes the evidence, without a note, when there is no saved prediction or they agree', () => {
-    expect(resolveDirectorLoan(null, null, LOAN)).toEqual({ value: true, note: null, override: null })
-    expect(resolveDirectorLoan(true, null, LOAN)).toEqual({ value: true, note: null, override: null })
+describe('director loan at appointment (not set by staff)', () => {
+  it('follows the amount: anything owed to the company is Yes', () => {
+    expect(directorLoanFromAmount(120_000)).toBe(true)
+    expect(directorLoanFromAmount(0)).toBe(false)
   })
 
   it('names the balance sheet in the labels', () => {
@@ -74,44 +23,6 @@ describe('director loan at appointment', () => {
       'Director loan at appointment (from the balance sheet at 30 Jun 2026)',
     )
     expect(directorLoanLabel('Director loan receivable amount', null)).toBe('Director loan receivable amount')
-  })
-})
-
-describe('a staff change to the tick (no reason asked, nothing blocked)', () => {
-  it('follows the amount: anything owed to the company is Yes', () => {
-    expect(directorLoanFromAmount(120_000)).toBe(true)
-    expect(directorLoanFromAmount(0)).toBe(false)
-  })
-
-  it('records who and when when the tick differs from the amount, and nothing when they agree', () => {
-    const base = { amount: 120_000, stored: null, by: 'Staff Member', now: '2026-10-26T00:00:00Z' }
-    expect(recordDirectorLoanChange({ ...base, value: false })).toEqual({ value: false, setBy: 'Staff Member', setAt: '2026-10-26T00:00:00Z', amount: 120_000 })
-    expect(recordDirectorLoanChange({ ...base, value: true })).toBeNull()
-    expect(recordDirectorLoanChange({ ...base, amount: 0, value: true })).toMatchObject({ value: true, setBy: 'Staff Member' })
-  })
-
-  it('keeps the original author and time when the same change is sent again', () => {
-    const stored = { value: false, setBy: 'First Staff', setAt: '2026-10-01T00:00:00Z', amount: 120_000 }
-    expect(recordDirectorLoanChange({ value: false, amount: 120_000, stored, by: 'Second Staff', now: '2026-10-26T00:00:00Z' })).toBe(stored)
-  })
-
-  it('says who changed it and when', () => {
-    expect(changedNote({ setBy: 'Staff Member', setAt: '2026-10-26T03:00:00Z' })).toBe('Changed by Staff Member on 26 Oct 2026')
-    expect(changedNote({ setBy: null, setAt: '2026-10-26T03:00:00Z' })).toBe('Changed by staff on 26 Oct 2026')
-  })
-
-  it('reads a stored change, one saved with a reason before, and nothing malformed', () => {
-    const o = { value: true, setBy: 'Staff Member', setAt: '2026-10-01T00:00:00Z', amount: 0 }
-    expect(readDirectorLoanOverride({ directorLoanAtAppointment: o })).toEqual(o)
-    expect(readDirectorLoanOverride({ directorLoanAtAppointment: { value: false, reason: 'r', setAt: '2026-10-01T00:00:00Z', amount: 5 } })).toEqual({
-      value: false,
-      setBy: null,
-      setAt: '2026-10-01T00:00:00Z',
-      amount: 5,
-      reason: 'r',
-    })
-    expect(readDirectorLoanOverride({ directorLoanAtAppointment: { value: 'yes' } })).toBeNull()
-    expect(readDirectorLoanOverride(null)).toBeNull()
   })
 })
 
@@ -160,7 +71,6 @@ describe('a saved prediction whose inputs the evidence contradicts', () => {
     daysSinceLastPayment: 120,
   }
   const SAME = {
-    directorLoanAtAppointment: false,
     directorLoanReceivableAmount: 0,
     dpn: false,
     cumulativeDaysLate: 400,
@@ -171,8 +81,13 @@ describe('a saved prediction whose inputs the evidence contradicts', () => {
 
   it('lists what changed', () => {
     expect(
-      inputsChanged(SAVED, 80_000, { ...SAME, directorLoanAtAppointment: true, directorLoanReceivableAmount: 120_000, dpn: true }),
-    ).toEqual(['Director loan at appointment', 'Director loan receivable amount', 'Director Penalty Notice', 'ATO debt'])
+      inputsChanged(SAVED, 80_000, { ...SAME, directorLoanReceivableAmount: 120_000, dpn: true }),
+    ).toEqual(['Director loan receivable amount', 'Director Penalty Notice', 'ATO debt'])
+  })
+
+  it('does not flag director loan at appointment when an old prediction ran with a staff override', () => {
+    // Saved Yes by staff against $0; the amount is still $0, so nothing changed.
+    expect(inputsChanged({ ...SAVED, directorLoanAtAppointment: true }, 90_000, SAME)).toEqual([])
   })
 
   it('is empty when nothing changed, and skips keys an older prediction does not carry', () => {

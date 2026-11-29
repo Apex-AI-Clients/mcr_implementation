@@ -9,11 +9,11 @@ import { cn } from '@/lib/utils'
 import { columnTitle, formatPrinted } from '@/lib/printed/csv'
 import { periodSourceCsv, sourceLines } from '@/lib/printed/periodSourceText'
 import { KEY_FIGURES, MEANING, type Meaning } from '@/lib/printed/meanings'
-import type { MappingEntry } from '@/lib/printed/mapping'
+import type { MappedLine, MappingEntry } from '@/lib/printed/mapping'
 import type { PrintedComparison } from '@/lib/printed/compare'
 import { STATEMENT_NAME } from '@/lib/printed/picker'
 import { BEING_PREPARED, type HeadlineRow, type LineStatus } from '@/lib/printed/headline'
-import { printedLinesSource, type AmountSource } from '@/lib/sources'
+import { printedLinesSource, printedParts, type AmountSource } from '@/lib/sources'
 import type { Suggestions } from '@/lib/printed/dictionary'
 import type { PossibleLine } from '@/lib/printed/autoMapping'
 import { audBalance } from '@/lib/ica/types'
@@ -222,7 +222,30 @@ export function valueSource(row: HeadlineRow, cell: Extract<HeadlineRow['cells']
     cell.value,
     { confirmUrl: keyFigures },
   )
-  return cell.note ? { ...source, from: [...source.from, cell.note] } : source
+  const withParts = { ...source, ...totalParts(cell.lines, comparison, i) }
+  return cell.note ? { ...withParts, from: [...withParts.from, cell.note] } : withParts
+}
+
+/** A figure that is one printed subtotal or total: the printed lines under it, and whether they add up (source viewer). */
+function totalParts(lines: MappedLine[], comparison: PrintedComparison, i: number): Pick<AmountSource, 'parts' | 'check' | 'printed'> {
+  const line = lines.length === 1 && !lines[0].parts ? lines[0] : null
+  const at = line?.source
+  if (!at) return {}
+  for (const table of comparison.tables) {
+    const k = table.rows.findIndex((r) => {
+      const s = r.cells[i]?.source
+      return s && s.documentId === at.documentId && s.page === at.page && s.text === at.text
+    })
+    if (k < 0) continue
+    const found = printedParts(table.rows, k, i)
+    if (!found) return {}
+    return {
+      printed: [{ label: line.label.trim() || '(no label)', amount: line.printed, source: at, kind: 'Printed total' }],
+      parts: found.parts,
+      check: found.check,
+    }
+  }
+  return {}
 }
 
 /**

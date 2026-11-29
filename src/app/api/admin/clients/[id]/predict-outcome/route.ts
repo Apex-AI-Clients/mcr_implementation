@@ -25,9 +25,9 @@
  * company, gross (or net, one setting: sbr/directorLoan.ts). A loan or ATO
  * line the statements print but nobody mapped is never a silent $0: 422
  * INPUT_NOT_IDENTIFIED, with where to choose the line. "Director loan at
- * appointment" follows the amount; when staff change it, who and when are
- * saved with the prediction (input_overrides, migration 0037). Nothing is
- * refused over the two disagreeing.
+ * appointment" is always worked out from that amount (> 0 is Yes): a value
+ * sent by the page and any staff override saved before (input_overrides,
+ * migration 0037) are ignored, and none is saved.
  *
  * The training set is the shared one (historicalCases.ts): excluded cases are
  * never used, and a client is never matched with its own past record — a case
@@ -62,7 +62,6 @@ import {
 } from '@/lib/sbr/creditorDebt'
 import { keyFiguresFor, loadKeyFigureInputs } from '@/lib/keyFigures/store'
 import type { DirectorLoanInput } from '@/lib/sbr/directorLoan'
-import { staffAuthorName } from '@/lib/auth/staff'
 import type { PredictionFinancials } from '@/lib/printed/mapping'
 import {
   CREDITOR_KINDS,
@@ -74,12 +73,7 @@ import {
   readSavedCreditors,
   type SavedCreditors,
 } from '@/lib/sbr/creditors'
-import {
-  latest,
-  recordDirectorLoanChange,
-  readDirectorLoanOverride,
-  type DirectorLoanOverride,
-} from '@/lib/sbr/inputPrecedence'
+import { directorLoanFromAmount, latest } from '@/lib/sbr/inputPrecedence'
 import { TOTALS_HELD_BACK } from '@/lib/ica/status'
 import { sydneyToday } from '@/lib/dpn/view'
 
@@ -120,7 +114,8 @@ const BodySchema = z.object({
    */
   dpn: z.boolean().optional(),
   paymentPlanType: z.enum(['plan', 'upfront']),
-  directorLoanAtAppointment: z.boolean(),
+  /** Sent by older pages; ignored: the value follows the receivable amount. */
+  directorLoanAtAppointment: z.boolean().optional(),
   /** Sent by pages from before 26 Oct 2026; no longer asked for, ignored. */
   directorLoanOverrideReason: z.string().max(1000).optional(),
   // REMOVED in v2: the director-loan-sent-to-ATO flag
@@ -138,8 +133,7 @@ interface AutoDetectedDirectorLoan {
  * lines staff confirmed, on the latest balance sheet as printed (the current
  * period when there is one). Null when they are not identified.
  *
- * Returned alongside the prediction so the UI can pre-fill the checkbox. The
- * operator can still override before clicking Generate.
+ * Returned alongside the prediction, with the reasoning behind it.
  */
 function autoDetectDirectorLoanAtAppointment(financials: PredictionFinancials, loan: DirectorLoanInput): AutoDetectedDirectorLoan {
   if (loan.notIdentified || !financials.loanReceivable) return { detected: null, reasoning: loan.notIdentified?.message ?? null }
@@ -175,8 +169,6 @@ interface PredictResponse extends SbrPrediction {
   autoDetectedDirectorLoan: AutoDetectedDirectorLoan
   /** The balance sheet the director loan inputs come from (ISO), for their labels. */
   directorLoanAsOf: string | null
-  /** Staff's change to the tick (who and when), when they made one. */
-  directorLoanOverride: DirectorLoanOverride | null
   /** The loan account figures: gross, payable, net, and the printed lines behind them. */
   directorLoan: DirectorLoanInput
   /** Past cases left out because they are this client's own record. */
@@ -309,8 +301,8 @@ export async function POST(req: NextRequest, { params }: Params) {
     const directorLoanReceivableAmount = loan.amount
     const directorLoanAsOf = loan.asOf
 
-    // What was saved last time: the override's original time and the ATO
-    // debt staff typed are carried over unchanged when they are sent again.
+    // What was saved last time: the ATO debt staff typed is carried over
+    // unchanged when it is sent again.
     const { data: stored } = await supabase
       .from('sbr_outcome_predictions')
       .select('creditors, input_overrides, computed_at')
@@ -318,16 +310,10 @@ export async function POST(req: NextRequest, { params }: Params) {
       .maybeSingle()
     const now = new Date().toISOString()
 
-    // The tick follows the amount; a staff change is recorded, never refused.
-    const loanOverride = {
-      override: recordDirectorLoanChange({
-        value: body.directorLoanAtAppointment,
-        amount: directorLoanReceivableAmount,
-        stored: readDirectorLoanOverride(stored?.input_overrides ?? null),
-        by: staffAuthorName(admin),
-        now,
-      }),
-    }
+    // Always from the amount; body.directorLoanAtAppointment and any saved override are ignored.
+    const directorLoanAtAppointment = directorLoanFromAmount(directorLoanReceivableAmount)
+    // Other keys saved with the last prediction are kept; the director loan override is dropped.
+    const inputOverrides = withoutDirectorLoanOverride(stored?.input_overrides ?? null)
 
     // The creditor debt: staff's figure, else the integrated client account,
     // else the balance sheet's ATO-related liabilities — never two added up.
@@ -373,15 +359,13 @@ export async function POST(req: NextRequest, { params }: Params) {
     // The decision, every time: source, amount, date, and why the ATO account was not used.
     console.log(`[creditor-debt] predict client=${clientId} rowsFrom=${ica.from} ${describeDecision(debt)}`)
 
-    // Auto-detect the director loan at appointment from the latest balance
-    // sheet. The UI pre-fills the checkbox from this, but the operator's body
-    // value is what actually drives the prediction (they can override).
+    // The reasoning behind the director loan at appointment, for the response.
     const autoDetectedDirectorLoan = autoDetectDirectorLoanAtAppointment(financials, loan)
 
     const inputFeatures: SbrPredictionInput = {
       dpn: readiness.dpn ?? body.dpn ?? false,
       paymentPlanType: body.paymentPlanType,
-      directorLoanAtAppointment: body.directorLoanAtAppointment,
+      directorLoanAtAppointment,
       directorLoanReceivableAmount,
       cumulativeDaysLate,
       numberOfLateLodgements,
@@ -427,9 +411,7 @@ export async function POST(req: NextRequest, { params }: Params) {
           practitioner_fee_rate: practitionerFeeRate,
           creditors: savedCreditors as unknown as Record<string, unknown>,
           total_creditor_amount: creditorAmount,
-          input_overrides: loanOverride.override
-            ? ({ directorLoanAtAppointment: loanOverride.override } as unknown as Record<string, unknown>)
-            : null,
+          input_overrides: inputOverrides,
           // A new prediction is current: any reason the saved one was stale no longer applies.
           stale_reason: null,
           computed_at: now,
@@ -453,7 +435,6 @@ export async function POST(req: NextRequest, { params }: Params) {
       cached: false,
       autoDetectedDirectorLoan,
       directorLoanAsOf,
-      directorLoanOverride: loanOverride.override,
       directorLoan: loan,
       selfMatchExcluded,
     }
@@ -485,4 +466,15 @@ function staffAtoStamp(
     }
   }
   return { atoDebtEditedAt: now, atoDebtAuto: automatic() }
+}
+
+/**
+ * The saved input_overrides without the director loan override (no longer
+ * used). Null when nothing else is left.
+ */
+function withoutDirectorLoanOverride(value: unknown): Record<string, unknown> | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const rest = { ...(value as Record<string, unknown>) }
+  delete rest.directorLoanAtAppointment
+  return Object.keys(rest).length > 0 ? rest : null
 }

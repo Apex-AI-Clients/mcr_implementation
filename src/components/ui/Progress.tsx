@@ -8,8 +8,8 @@ interface ProgressProps {
 
 export function Progress({ value, className, showLabel }: ProgressProps) {
   const clamped = Math.min(100, Math.max(0, value))
-  const color =
-    clamped === 100 ? 'bg-success' : clamped >= 50 ? 'bg-warning' : 'bg-accent'
+  // One colour at every level: the bar shows progress, not a warning.
+  const color = 'bg-accent'
 
   return (
     <div className={cn('flex items-center gap-3', className)}>

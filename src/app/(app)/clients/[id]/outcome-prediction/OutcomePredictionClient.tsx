@@ -44,13 +44,7 @@ import { calculated, enteredByStaff, printedLinesSource, type AmountSource } fro
 import { LATE_LODGEMENT_RULE, LATE_LODGEMENT_SCOPE } from '@/lib/analysis/config'
 import { dateField } from '@/lib/dates'
 import { VerifiedBadge } from '@/components/admin/ica/IcaParts'
-import {
-  directorLoanLabel,
-  changedNote,
-  directorLoanFromAmount,
-  type DirectorLoanOverride,
-  type ResolvedDirectorLoan,
-} from '@/lib/sbr/inputPrecedence'
+import { directorLoanLabel, directorLoanFromAmount } from '@/lib/sbr/inputPrecedence'
 import {
   CREDITOR_LABEL_MAX,
   MAX_CREDITOR_ROWS,
@@ -78,16 +72,15 @@ interface InitialAuto {
   /** The lodgement analysis page: the late lodgements and the ATO rows behind these three inputs. */
   lodgementUrl?: string
   directorLoanReceivableAmount: number
-  directorLoanDetected: boolean | null
-  directorLoanReasoning: string | null
+  /** No longer shown (Director loan at appointment follows the amount); accepted from older callers. */
+  directorLoanDetected?: boolean | null
+  directorLoanReasoning?: string | null
   /** The balance sheet the director loan inputs come from (ISO), for their labels. */
   directorLoanAsOf?: string | null
   /** The balance sheet the input is from: "FY2025 balance sheet", "Current period to 30 Oct 2026". */
   directorLoanBalanceSheet?: string | null
   /** The same figure for every balance sheet on file, oldest first: shown, never used. */
   directorLoanYears?: DirectorLoanYear[]
-  /** Where the checkbox starts: fresh evidence over a stale saved value (inputPrecedence.ts). */
-  directorLoanInitial?: ResolvedDirectorLoan
   /** Why the ATO debt staff typed last time was replaced, when it was. */
   atoDebtNote?: string | null
   /** The loan account figures: gross, payable, net, lines, and why it is not identified (sbr/directorLoan.ts). */
@@ -177,8 +170,6 @@ interface FullPrediction extends SbrPrediction {
   }
   /** The balance sheet the director loan inputs come from (ISO). */
   directorLoanAsOf?: string | null
-  /** Staff's change to the tick: who and when. */
-  directorLoanOverride?: DirectorLoanOverride | null
   /** The loan account figures behind the input. */
   directorLoan?: DirectorLoanInput
   /** Past cases left out because they are this client's own record. */
@@ -433,15 +424,12 @@ function extractCachedInput(
   cached: CachedSummary | null,
 ): {
   paymentPlanType: 'plan' | 'upfront'
-  directorLoanAtAppointment: boolean
 } | null {
   if (!cached) return null
   const f = cached.inputFeatures
   const ppt = f.paymentPlanType
   return {
     paymentPlanType: ppt === 'plan' ? 'plan' : 'upfront',
-    directorLoanAtAppointment:
-      typeof f.directorLoanAtAppointment === 'boolean' ? f.directorLoanAtAppointment : false,
   }
 }
 
@@ -466,15 +454,8 @@ export function OutcomePredictionClient({
   const [paymentPlanType, setPaymentPlanType] = useState<'plan' | 'upfront'>(
     cachedInputs?.paymentPlanType ?? 'upfront',
   )
-  const [directorLoanAtAppointment, setDirectorLoanAtAppointment] = useState(
-    // Fresh balance-sheet evidence over a stale saved value (inputPrecedence.ts);
-    // the saved value when the evidence does not contradict it.
-    initialAuto.directorLoanInitial?.value ??
-      cachedInputs?.directorLoanAtAppointment ??
-      initialAuto.directorLoanDetected === true,
-  )
-  // The tick follows the amount owed to the company; a change is staff's, saved with who and when.
-  const directorLoanChanged = directorLoanAtAppointment !== directorLoanFromAmount(initialAuto.directorLoanReceivableAmount)
+  // Not set by staff: worked out from the amount owed to the company (the server does the same).
+  const directorLoanAtAppointment = directorLoanFromAmount(initialAuto.directorLoanReceivableAmount)
   // A loan line the statements print that nobody mapped: Predict asks for it (never a silent $0).
   const loanNotIdentified = initialAuto.directorLoan?.notIdentified ?? null
   const inputsChanged = initialPrediction?.inputsChanged ?? []
@@ -544,7 +525,6 @@ export function OutcomePredictionClient({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           paymentPlanType,
-          directorLoanAtAppointment,
           practitionerFeeRate: feeRate ?? DEFAULT_PRACTITIONER_FEE_RATE,
           ...(creditorOverride !== undefined ? { creditorAmount: creditorOverride } : {}),
           // Only when nothing is on file; the server ignores it otherwise.
@@ -794,8 +774,6 @@ export function OutcomePredictionClient({
           paymentPlanType={paymentPlanType}
           setPaymentPlanType={setPaymentPlanType}
           directorLoanAtAppointment={directorLoanAtAppointment}
-          setDirectorLoanAtAppointment={setDirectorLoanAtAppointment}
-          directorLoanChanged={directorLoanChanged}
           collapsed={inputsCollapsed}
           onToggleCollapsed={() => setInputsCollapsed((v) => !v)}
           onGenerate={runPrediction}
@@ -918,10 +896,8 @@ interface InputPanelProps {
   setDpnManual: (v: boolean) => void
   paymentPlanType: 'plan' | 'upfront'
   setPaymentPlanType: (v: 'plan' | 'upfront') => void
+  /** Worked out from the receivable amount (> 0 is Yes); shown, not set. */
   directorLoanAtAppointment: boolean
-  setDirectorLoanAtAppointment: (v: boolean) => void
-  /** Staff have changed the tick from what the amount says. */
-  directorLoanChanged: boolean
   collapsed: boolean
   onToggleCollapsed: () => void
   onGenerate: () => void
@@ -949,8 +925,6 @@ function InputPanel(props: InputPanelProps) {
     paymentPlanType,
     setPaymentPlanType,
     directorLoanAtAppointment,
-    setDirectorLoanAtAppointment,
-    directorLoanChanged,
     collapsed,
     onToggleCollapsed,
     onGenerate,
@@ -978,7 +952,7 @@ function InputPanel(props: InputPanelProps) {
             <span className="text-foreground/30"> · </span>
             <span className="text-foreground capitalize">{paymentPlanType}</span>
             <span className="text-foreground/30"> · </span>
-            Director loan at appointment:{' '}
+            Director loan at appointment (from the amount):{' '}
             <span className="text-foreground">{directorLoanAtAppointment ? 'Yes' : 'No'}</span>
             <span className="text-foreground/30"> · </span>
             Practitioner fee:{' '}
@@ -1129,28 +1103,6 @@ function InputPanel(props: InputPanelProps) {
                 </p>
               </div>
             )}
-            <div>
-              <CheckboxField
-                label={directorLoanLabel('Director loan at appointment', auto.directorLoanAsOf ?? null)}
-                checked={directorLoanAtAppointment}
-                onChange={setDirectorLoanAtAppointment}
-              />
-              <DirectorLoanAutoCaption
-                detected={auto.directorLoanDetected}
-                reasoning={auto.directorLoanReasoning}
-                balanceSheet={auto.hasFinancials ? (auto.directorLoanBalanceSheet ?? null) : null}
-              />
-              {auto.directorLoanInitial?.note && (
-                <p className="mt-1 pl-1 text-xs text-warning">{auto.directorLoanInitial.note}</p>
-              )}
-              {/* A small note, never a block: the tick is staff's to change. */}
-              {directorLoanChanged &&
-                (auto.directorLoanInitial?.override && auto.directorLoanInitial.override.value === directorLoanAtAppointment ? (
-                  <p className="mt-1 pl-1 text-xs text-foreground/50">{changedNote(auto.directorLoanInitial.override)}</p>
-                ) : (
-                  <p className="mt-1 pl-1 text-xs text-foreground/50">Changed from what the amount says: saved with your name when you run the prediction.</p>
-                ))}
-            </div>
             <fieldset className="rounded-lg border border-border bg-surface/30 px-3 py-2">
               <legend className="px-1 text-xs text-foreground/50">Payment approach</legend>
               <div className="flex gap-4 pt-1">
@@ -1552,8 +1504,7 @@ function ManualInputsHelpModal({ onClose }: { onClose: () => void }) {
             </h2>
           </div>
           <p className="mt-1 text-xs text-foreground/55">
-            These fields drive the prediction. Director loan at appointment is pre-filled from
-            the balance sheet where possible — confirm or override each one based on the
+            These fields drive the prediction. Confirm or override each one based on the
             client&apos;s actual situation before generating a prediction.
           </p>
         </div>
@@ -1573,23 +1524,6 @@ function ManualInputsHelpModal({ onClose }: { onClose: () => void }) {
                   <span className="text-foreground/80">Why it matters:</span> a DPN
                   signals personal liability and historically correlates with higher
                   settlement outcomes.
-                </p>
-              </>
-            }
-          />
-          <HelpItem
-            title="Director loan at appointment"
-            body={
-              <>
-                <p>
-                  Tick when the balance sheet at the time of the SBR appointment shows
-                  a director-loan-receivable balance — i.e. the director owes money
-                  back to the company.
-                </p>
-                <p className="mt-1 text-foreground/55">
-                  <span className="text-foreground/80">Why it matters:</span> the
-                  Director Loan Receivable amount is one of the strongest signals the
-                  ATO considers when assessing an SBR proposal.
                 </p>
               </>
             }
@@ -1697,37 +1631,6 @@ function CheckboxField({
       />
       {label}
     </label>
-  )
-}
-
-function DirectorLoanAutoCaption({
-  detected,
-  reasoning,
-  balanceSheet = null,
-}: {
-  detected: boolean | null
-  reasoning: string | null
-  /** "FY2026 balance sheet" when one is read: the tick then waits for its loan account, not for a balance sheet. */
-  balanceSheet?: string | null
-}) {
-  if (detected === null) {
-    return (
-      <p className="mt-1 pl-1 text-xs text-foreground/40">
-        {balanceSheet
-          ? `Waiting for the director loan account on the ${balanceSheet} (see "Director loan receivable amount" above) — or set it manually.`
-          : 'No balance sheet available — set manually.'}
-      </p>
-    )
-  }
-  return (
-    <p className="mt-1 flex flex-wrap items-center gap-1.5 pl-1 text-xs text-foreground/40">
-      {detected && (
-        <span className="rounded bg-success/15 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-success">
-          Auto-detected
-        </span>
-      )}
-      <span>{reasoning} Toggle if incorrect.</span>
-    </p>
   )
 }
 
@@ -2707,12 +2610,6 @@ function FeatureBreakdownPanel({ prediction }: { prediction: FullPrediction }) {
           </tbody>
         </table>
       </div>
-      {prediction.directorLoanOverride && (
-        <p className="mt-3 text-xs text-foreground/60">
-          Director loan at appointment set to {prediction.directorLoanOverride.value ? 'Yes' : 'No'} by staff:{' '}
-          {changedNote(prediction.directorLoanOverride)}.
-        </p>
-      )}
     </Card>
   )
 }
@@ -3048,9 +2945,6 @@ function ExportButton({
       directorLoanLabel('Director loan at appointment', prediction.directorLoanAsOf ?? null),
       prediction.inputFeatures.directorLoanAtAppointment ? 'Yes' : 'No',
     )
-    if (prediction.directorLoanOverride) {
-      push('Changed by staff', changedNote(prediction.directorLoanOverride))
-    }
     push(
       directorLoanLabel('Director loan receivable amount', prediction.directorLoanAsOf ?? null),
       prediction.inputFeatures.directorLoanReceivableAmount,

@@ -56,12 +56,16 @@ export async function getSignedUrl(
   supabase: SupabaseClient,
   filePath: string,
   downloadName?: string,
+  { mode = 'download' }: { mode?: 'download' | 'view' } = {},
 ): Promise<string> {
+  // 'view' leaves out `download`, so the browser shows the file inline.
   const { data, error } = await supabase.storage
     .from(BUCKET)
-    .createSignedUrl(filePath, SIGNED_URL_EXPIRY_SECONDS, {
-      download: downloadName ?? true,
-    })
+    .createSignedUrl(
+      filePath,
+      SIGNED_URL_EXPIRY_SECONDS,
+      mode === 'view' ? undefined : { download: downloadName ?? true },
+    )
 
   if (error || !data) throw error ?? new Error('Failed to create signed URL')
 
