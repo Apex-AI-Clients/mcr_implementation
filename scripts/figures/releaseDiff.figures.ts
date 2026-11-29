@@ -87,6 +87,8 @@ interface ClientRun {
   periods: string[]
   figures: Record<string, Record<string, number | string>>
   prediction: Record<string, number | string>
+  /** The consistency checks that failed (keyFigures/invariants.ts): the figures they cover show "Being prepared". */
+  checks?: string[]
   error?: string
 }
 interface RunFile {
@@ -150,8 +152,9 @@ it('key figures and prediction inputs for every client, read-only', async () => 
     const alias = `c${String(i + 1).padStart(2, '0')}`
     try {
       const inputs = await store.loadKeyFigureInputs(sb, id)
-      const s = summarise(store.computeKeyFigures(inputs))
-      results[alias] = { ...s, prediction: { ...s.prediction, ...(await lodgementInputs(id)) } }
+      const checked = store.checkedKeyFigures(inputs)
+      const s = summarise(checked.result)
+      results[alias] = { ...s, prediction: { ...s.prediction, ...(await lodgementInputs(id)) }, checks: checked.invariants.failures.map((f) => `${f.check}${f.period ? ` ${f.period}` : ''}: ${f.detail}`) }
       if (against === 'stored') {
         const snap = await store.storedKeyFigures(sb, id)
         stored[alias] = snap ? summarise(snap.result) : null
@@ -166,6 +169,10 @@ it('key figures and prediction inputs for every client, read-only', async () => 
   const run: RunFile = { takenAt: RUN_STARTED, asOf, code: `engine ${ENGINE_VERSION}`, results }
   writeFileSync(file, JSON.stringify(run, null, 1) + '\n')
   out(`release diff "${label}" (engine ${ENGINE_VERSION}, counted to ${asOf}): ${Object.keys(results).length} clients; writes blocked: ${blocked.count}; saved ${file}`)
+  // Every failed consistency check, whatever is compared: each holds figures ("Being prepared") and needs a look.
+  const failedChecks = Object.entries(results).flatMap(([alias, r]) => (r.checks ?? []).map((c) => `${alias} | check failed: ${c}`))
+  for (const l of failedChecks) out(l)
+  out(failedChecks.length ? `${failedChecks.length} consistency check(s) failed.` : 'Every consistency check passed for every client.')
   if (!against) return
 
   let changed = 0

@@ -4,10 +4,12 @@ import * as XLSX from 'xlsx'
 import path from 'node:path'
 import { creditorDebt, daysSinceLastPayment, type IcaRow } from '@/lib/sbr/creditorDebt'
 import { buildPrintedComparison, type ComparisonDocument } from '@/lib/printed/compare'
-import { suggestMapping } from '@/lib/printed/dictionary'
-import { predictionFinancials, type MappingEntry } from '@/lib/printed/mapping'
+import { suggestMappingWithRules } from '@/lib/printed/dictionary'
+import type { MappingEntry } from '@/lib/printed/mapping'
 import { MEANINGS } from '@/lib/printed/meanings'
-import { directorLoanInput } from '@/lib/sbr/directorLoan'
+import { resolveKeyFigures, type KeyFigures } from '@/lib/keyFigures/engine'
+import { checkInvariants, holdFailures, type InvariantReport } from '@/lib/keyFigures/invariants'
+import type { PrintedComparison } from '@/lib/printed/compare'
 import { LATE_LODGEMENT_SCOPE } from '@/lib/analysis/config'
 import { computeLateLodgement, reanalyseStoredRows } from '@/lib/analysis/computeLateLodgement'
 import type { LateLodgementScope } from '@/lib/analysis/config'
@@ -302,20 +304,38 @@ export function atoAccountFigures(a: AtoAccountAnalysis): LodgementFigures {
  * one is used and `mappingBasis` says so. Flat, for checking by hand and by
  * `figures:check` ("prediction" key).
  */
-export function predictionInputs(alias: string, snapshot: Snapshot | null): LodgementFigures | null {
+/**
+ * The key-figures engine on a verified client's statements and choices (the suggested ones when none
+ * were confirmed), with its consistency checks (keyFigures/invariants.ts): what the app shows and the
+ * prediction reads. Null without statements.
+ */
+export function keyFiguresOf(alias: string, snapshot: Snapshot | null): { kf: KeyFigures; comparison: PrintedComparison; checks: InvariantReport } | null {
   const p = snapshot?.prediction ?? localPrediction(alias, snapshot)
   if (!p) return null
   const comparison = buildPrintedComparison(p.documents)
-  const suggested = suggestMapping(comparison, { directors: p.directors })
+  // The suggested lines with the rule that matched each (as the app keeps them), so asset sections proven
+  // to add up together are counted together (dictionary.ts assetSectionTotals).
+  const suggested = suggestMappingWithRules(comparison, { directors: p.directors })
   const mapping: MappingEntry[] = p.mapping.length
     ? p.mapping
-    : MEANINGS.flatMap((m): MappingEntry[] =>
-        suggested[m.key].length
-          ? suggested[m.key].map((rowKey) => ({ meaning: m.key, rowKey, label: null, nonePrinted: false, confirmedBy: 'suggested', confirmedAt: '' }))
-          : [{ meaning: m.key, rowKey: '', label: null, nonePrinted: true, confirmedBy: 'suggested', confirmedAt: '' }],
-      )
-  const f = predictionFinancials(comparison, mapping, { directors: p.directors })
-  const loan = directorLoanInput(f)
+    : MEANINGS.flatMap((m): MappingEntry[] => {
+        const lines = suggested[m.key].filter((l) => !l.possibleOnly)
+        return lines.length
+          ? lines.map((l) => ({ meaning: m.key, rowKey: l.rowKey, label: null, nonePrinted: false, confirmedBy: 'suggested', confirmedAt: '', autoRule: l.rule }))
+          : [{ meaning: m.key, rowKey: '', label: null, nonePrinted: true, confirmedBy: 'suggested', confirmedAt: '' }]
+      })
+  const raw = resolveKeyFigures({ comparison, mapping, possible: {}, names: { directors: p.directors } })
+  const checks = checkInvariants(raw, comparison)
+  return { kf: holdFailures(raw, checks.failures), comparison, checks }
+}
+
+export function predictionInputs(alias: string, snapshot: Snapshot | null): LodgementFigures | null {
+  const p = snapshot?.prediction ?? localPrediction(alias, snapshot)
+  const engine = keyFiguresOf(alias, snapshot)
+  if (!p || !engine) return null
+  // The prediction's inputs from the key-figures result, as the predict route reads them.
+  const f = engine.kf.detail.financials
+  const loan = engine.kf.detail.directorLoan
   const debt = creditorDebt({
     icaRows: snapshot?.icaRows ?? null,
     mappedAto: f.atoDebt ? { amount: f.atoDebt.amount, lines: f.atoDebt.lines.map((l) => l.label) } : null,
@@ -423,7 +443,7 @@ export function comparePrintedFigures(snapshot: Snapshot | null, alias: string, 
   }
   if (spec.derived) {
     // The prediction reads the latest balance sheet: the derived figures are that column's.
-    const f = predictionFinancials(comparison, p.mapping, { directors: p.directors })
+    const f = resolveKeyFigures({ comparison, mapping: p.mapping, possible: {}, names: { directors: p.directors } }).detail.financials
     if (f.balanceSheet?.column.key !== spec.column) differences.push(`printed  derived figures are for ${f.balanceSheet?.column.key ?? 'no column'}, not ${spec.column}`)
     if (spec.derived.loanReceivable !== undefined) check('loan owed to the company', spec.derived.loanReceivable, f.loanReceivable?.amount)
     if (spec.derived.loanPayable !== undefined) check('loan owed by the company', spec.derived.loanPayable, f.loanPayable?.amount)

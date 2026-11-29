@@ -10,6 +10,7 @@ import { suggestMapping } from '@/lib/printed/dictionary'
 import { headlineRows } from '@/lib/printed/headline'
 import type { Meaning } from '@/lib/printed/meanings'
 import { resolveKeyFigures } from '@/lib/keyFigures/engine'
+import { checkInvariants } from '@/lib/keyFigures/invariants'
 import { comparisonProof } from '@/lib/printed/proof'
 import { PDF_DIR, PRINTED_DIR, readExpected, readManifest, type ExpectedDocument } from './regression'
 
@@ -240,6 +241,11 @@ it('matches every client answer key', async () => {
       // Today's comparison page (headline.ts) AND the key-figures engine: both must give the answer key.
       const rows = headlineRows(comparison, mapping, suggestMapping(comparison, names, { unknownPersons: false }), { status: 'none', cells: [] })
       const engine = resolveKeyFigures({ comparison, mapping, possible: auto.possible, names })
+      // The consistency checks (keyFigures/invariants.ts): every one must pass on an answer-key client.
+      for (const f of checkInvariants(engine, comparison).failures) {
+        checked++
+        misses.push(`check ${f.check}${f.period ? ` ${f.period}` : ''}: ${f.detail}`)
+      }
       for (const h of key.headline ?? []) {
         const row = rows.find((r) => r.key === h.key)
         for (const [column, want] of Object.entries(h.values)) {

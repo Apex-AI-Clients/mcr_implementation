@@ -23,6 +23,7 @@ import {
   noticeTotals,
   comparePrintedFigures,
   predictionInputs,
+  keyFiguresOf,
   printedAliases,
   registerReplay,
   replayedAliases,
@@ -91,6 +92,14 @@ it('compares the lodgement, ATO debt and DPN figures with the verified figures',
     const differences: string[] = []
     out('')
     out(`── ${alias} (${snapshot ? `snapshot ${snapshot.takenAt.slice(0, 10)}` : icaCsvAliases().includes(alias) ? 'ATO account CSV only' : 'verified statements only'}) ──`)
+
+    // The consistency checks on the key-figures result (keyFigures/invariants.ts): any failure fails.
+    const engine = keyFiguresOf(alias, snapshot)
+    if (engine) {
+      const ran = Object.values(engine.checks.checked).reduce((a, b) => a + b, 0)
+      out(`  key-figure checks: ${ran} run, ${engine.checks.failures.length} failed`)
+      for (const f of engine.checks.failures) differences.push(`check ${f.check}${f.period ? ` ${f.period}` : ''}: ${f.detail}`)
+    }
 
     // Every input the prediction route works out (figures.ts predictionInputs): a change fails.
     const inputs = predictionInputs(alias, snapshot)

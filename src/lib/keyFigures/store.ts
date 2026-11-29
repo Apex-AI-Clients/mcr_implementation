@@ -6,6 +6,8 @@ import type { MappingEntry } from '@/lib/printed/mapping'
 import type { RelatedNames } from '@/lib/printed/dictionary'
 import type { Json } from '@/types/database'
 import { ENGINE_VERSION, resolveKeyFigures, type KeyFigures } from './engine'
+import { checkInvariants, holdFailures, type InvariantReport } from './invariants'
+import { raiseDeveloperAlert } from '@/lib/alerts/developerAlert'
 
 /**
  * Server-only. The stored key-figures result (migration 0068, key_figure_snapshots): the engine's
@@ -44,6 +46,8 @@ export interface KeyFiguresSnapshot {
   reason: string
   /** False before migration 0068, or while statements are still being read. */
   stored: boolean
+  /** The consistency checks (invariants.ts); a failed one holds the figures it covers. */
+  invariants: InvariantReport
 }
 
 const sha256 = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
@@ -92,9 +96,16 @@ export async function loadKeyFigureInputs(
   return { loaded: comparison, effective, names, dismissed }
 }
 
-/** The engine on loaded inputs. Pure. */
-export function computeKeyFigures({ loaded, effective, names, dismissed }: KeyFigureInputs): KeyFigures {
-  return resolveKeyFigures({ comparison: loaded.comparison, mapping: effective.mapping, possible: effective.possible, names, dismissed })
+/** The engine on loaded inputs, its consistency checks run, and any figure a failed check covers held. Pure. */
+export function checkedKeyFigures({ loaded, effective, names, dismissed }: KeyFigureInputs): { result: KeyFigures; invariants: InvariantReport } {
+  const raw = resolveKeyFigures({ comparison: loaded.comparison, mapping: effective.mapping, possible: effective.possible, names, dismissed })
+  const invariants = checkInvariants(raw, loaded.comparison)
+  return { result: holdFailures(raw, invariants.failures), invariants }
+}
+
+/** The checked result only (invariants.ts holds what a failed check covers). Pure. */
+export function computeKeyFigures(inputs: KeyFigureInputs): KeyFigures {
+  return checkedKeyFigures(inputs).result
 }
 
 interface StoredRow {
@@ -103,6 +114,28 @@ interface StoredRow {
   input_parts: Json
   computed_at: string
   result: Json
+  invariants: Json | null
+}
+
+const NO_CHECKS: InvariantReport = { checked: { prediction_debit: 0, views_match: 0, asset_totals: 0, person_accounts: 0 }, failures: [] }
+const storedInvariants = (j: Json | null): InvariantReport => (j && typeof j === 'object' && 'failures' in (j as object) ? (j as unknown as InvariantReport) : NO_CHECKS)
+
+/** One alert per client and set of inputs: what differs, as ids, labels and figures. */
+async function alertInvariants(supabase: ServerClient, clientId: string, hash: string, report: InvariantReport): Promise<void> {
+  await raiseDeveloperAlert(supabase, {
+    kind: 'key_figures_check',
+    key: `key_figures_check:${clientId}:${hash.slice(0, 16)}`,
+    subject: `Key figures held: ${report.failures.length} consistency check(s) failed — client ${clientId.slice(0, 8)}`,
+    lines: [
+      'The key figures a check covers show "Being prepared" until it passes (src/lib/keyFigures/invariants.ts).',
+      '',
+      `Client id: ${clientId}`,
+      `Engine: ${ENGINE_VERSION}; inputs ${hash.slice(0, 16)}`,
+      '',
+      ...report.failures.map((f) => `${f.check}${f.period ? ` (${f.period})` : ''}: ${f.detail}`),
+    ],
+    details: { client_id: clientId, failures: report.failures.length, checks: [...new Set(report.failures.map((f) => f.check))].join(',') },
+  })
 }
 
 /**
@@ -112,11 +145,11 @@ interface StoredRow {
 export async function keyFiguresFor(supabase: ServerClient, clientId: string, inputs?: KeyFigureInputs): Promise<KeyFiguresSnapshot> {
   const now = inputs ?? (await loadKeyFigureInputs(supabase, clientId))
   const { parts, hash } = fingerprint(now)
-  const fresh = (reason: string, stored: boolean): KeyFiguresSnapshot => ({ result: computeKeyFigures(now), inputsHash: hash, parts, computedAt: new Date().toISOString(), reason, stored })
+  const fresh = (reason: string, stored: boolean): KeyFiguresSnapshot => ({ ...checkedKeyFigures(now), inputsHash: hash, parts, computedAt: new Date().toISOString(), reason, stored })
 
   const current = await supabase
     .from('key_figure_snapshots')
-    .select('id, inputs_hash, input_parts, computed_at, result')
+    .select('id, inputs_hash, input_parts, computed_at, result, invariants')
     .eq('client_id', clientId)
     .eq('is_current', true)
     .maybeSingle()
@@ -124,13 +157,15 @@ export async function keyFiguresFor(supabase: ServerClient, clientId: string, in
   if (current.error) return fresh('not stored (migration 0068 not applied)', false)
   const row = current.data as StoredRow | null
   if (row && row.inputs_hash === hash) {
-    return { result: row.result as unknown as KeyFigures, inputsHash: hash, parts, computedAt: row.computed_at, reason: 'stored', stored: true }
+    return { result: row.result as unknown as KeyFigures, inputsHash: hash, parts, computedAt: row.computed_at, reason: 'stored', stored: true, invariants: storedInvariants(row.invariants) }
   }
   // Half the documents read: used, never stored.
   if (now.loaded.unread > 0) return fresh('not stored (statements still being read)', false)
 
   const reason = changedParts((row?.input_parts ?? null) as Partial<InputParts> | null, parts)
   const snapshot = fresh(reason, true)
+  // A check that failed: the developer is told once per set of inputs (ids and labels only, no client name).
+  if (snapshot.invariants.failures.length) await alertInvariants(supabase, clientId, hash, snapshot.invariants)
   if (row) {
     // Claimed once: only the row still current is retired; another request that got there first wins.
     const { data: retired } = await supabase.from('key_figure_snapshots').update({ is_current: false }).eq('id', row.id).eq('is_current', true).select('id')
@@ -145,6 +180,7 @@ export async function keyFiguresFor(supabase: ServerClient, clientId: string, in
     computed_at: snapshot.computedAt,
     is_current: true,
     result: snapshot.result as unknown as Json,
+    invariants: snapshot.invariants as unknown as Json,
   })
   if (error) return reread(supabase, clientId, snapshot)
   return snapshot
@@ -152,8 +188,8 @@ export async function keyFiguresFor(supabase: ServerClient, clientId: string, in
 
 /** Another request stored a result first: use it when it is for the same inputs, else ours (unstored). */
 async function reread(supabase: ServerClient, clientId: string, ours: KeyFiguresSnapshot): Promise<KeyFiguresSnapshot> {
-  const { data } = await supabase.from('key_figure_snapshots').select('inputs_hash, computed_at, result').eq('client_id', clientId).eq('is_current', true).maybeSingle()
-  if (data && data.inputs_hash === ours.inputsHash) return { ...ours, result: data.result as unknown as KeyFigures, computedAt: data.computed_at, reason: 'stored', stored: true }
+  const { data } = await supabase.from('key_figure_snapshots').select('inputs_hash, computed_at, result, invariants').eq('client_id', clientId).eq('is_current', true).maybeSingle()
+  if (data && data.inputs_hash === ours.inputsHash) return { ...ours, result: data.result as unknown as KeyFigures, computedAt: data.computed_at, reason: 'stored', stored: true, invariants: storedInvariants(data.invariants) }
   return { ...ours, stored: false }
 }
 

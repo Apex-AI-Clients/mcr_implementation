@@ -21,7 +21,7 @@ import { type LoanSide } from './rulebook'
  */
 
 /** Bumped whenever the engine's output can change for the same inputs (the release diff shows each change). */
-export const ENGINE_VERSION = 'key-figures-2026-11-29.2'
+export const ENGINE_VERSION = 'key-figures-2026-11-29.3'
 
 export type FigureStatus = 'chosen' | 'possible' | 'not_printed' | 'being_prepared' | 'none'
 
