@@ -1,10 +1,10 @@
 import type { CellSource, PrintedComparison } from '@/lib/printed/compare'
-import { MEANING, SBR_MEANINGS, type Meaning } from '@/lib/printed/meanings'
-import { balanceSheetLabel, loanSidesAt, predictionFinancials, resolveMeaning, type DismissedLines, type MappedLine, type MappingEntry, type PossibleLoanLine } from '@/lib/printed/mapping'
+import { MEANING, MEANINGS, type Meaning } from '@/lib/printed/meanings'
+import { balanceSheetLabel, loanHistory, loanSidesAt, mappingConfirmed, predictionFinancials, resolveMeaning, type DismissedLines, type LoanYear, type MappedLine, type MappingEntry, type PossibleLoanLine, type PredictionFinancials } from '@/lib/printed/mapping'
 import type { RelatedNames } from '@/lib/printed/dictionary'
 import type { PossibleLine } from '@/lib/printed/autoMapping'
 import { AUTO_BY } from '@/lib/printed/autoMapping'
-import { directorLoanInput } from '@/lib/sbr/directorLoan'
+import { directorLoanInput, type DirectorLoanInput } from '@/lib/sbr/directorLoan'
 import { comparisonProof } from '@/lib/printed/proof'
 import { overdrawnBankNote, NEGATIVE_LIABILITY_NOTE } from '@/lib/printed/headline'
 import { type LoanSide } from './rulebook'
@@ -21,7 +21,7 @@ import { type LoanSide } from './rulebook'
  */
 
 /** Bumped whenever the engine's output can change for the same inputs (the release diff shows each change). */
-export const ENGINE_VERSION = 'key-figures-2026-11-29.1'
+export const ENGINE_VERSION = 'key-figures-2026-11-29.2'
 
 export type FigureStatus = 'chosen' | 'possible' | 'not_printed' | 'being_prepared' | 'none'
 
@@ -85,6 +85,8 @@ export interface PredictionInput {
 
 export interface KeyFigures {
   engineVersion: string
+  /** Every key figure answered: lines chosen, or confirmed as not printed (readiness). */
+  confirmed: boolean
   periods: { key: string; label: string; kind: 'annual' | 'current_period'; periodEnd: string; proof: 'proven' | 'printed_error' | 'held' }[]
   figures: Partial<Record<Meaning, KeyFigure>>
   prediction: {
@@ -97,6 +99,12 @@ export interface KeyFigures {
     bankOverdraft: PredictionInput
     tradeSuppliers: PredictionInput
   }
+  /**
+   * The prediction page's and route's detail, from the same reading (Stage 3: they read it, never work
+   * it out): the latest balance sheet's figures with their lines, the director loan input as the route
+   * sends it, and the loan accounts for every balance sheet on file.
+   */
+  detail: { financials: PredictionFinancials; directorLoan: DirectorLoanInput; loanYears: LoanYear[] }
 }
 
 export interface EngineInput {
@@ -131,6 +139,59 @@ function origin(entries: MappingEntry[]): FigureOrigin[] {
   return [...seen.values()]
 }
 
+/**
+ * One figure for every period, from the choices as they stand (or as staff are about to make them:
+ * the "Confirm key figures" preview runs this same step). Pure.
+ */
+export function figureCells(
+  comparison: PrintedComparison,
+  mapping: MappingEntry[],
+  meaning: Meaning,
+  hasPossible = false,
+  proofs: ReturnType<typeof comparisonProof> = comparisonProof(comparison),
+): Record<string, FigureCell> {
+  const resolved = resolveMeaning(comparison, mapping, meaning)
+  const cells: Record<string, FigureCell> = {}
+  comparison.columns.forEach((column, i) => {
+    if (proofs[i]?.status === 'held') return void (cells[column.key] = { value: null, status: 'being_prepared', lines: [], reasons: proofs[i].reasons })
+    if (LOAN_MEANINGS.includes(meaning)) {
+      // Both loan sides from one reading (rulebook rules 1 and 2): each line on the side its section and
+      // sign say, whichever side it was chosen for, a person's own lines netted; a side with no line has
+      // no figure ("—", never $0). A line chosen for the other side counts here even when staff said
+      // this side prints none of its own.
+      const sides = loanSidesAt(comparison, mapping.filter((e) => LOAN_MEANINGS.includes(e.meaning)), i)
+      const side = meaning === 'loan_receivable' ? sides.to : sides.by
+      if (side && side.lines.length > 0) return void (cells[column.key] = { value: side.amount, status: 'chosen', lines: side.lines.map(line) })
+      if (resolved.status === 'none') return void (cells[column.key] = { value: null, status: 'not_printed', lines: [] })
+      return void (cells[column.key] = { value: null, status: hasPossible ? 'possible' : 'none', lines: [] })
+    }
+    if (resolved.status === 'none') return void (cells[column.key] = { value: null, status: 'not_printed', lines: [] })
+    const year = resolved.years[i]
+    if (resolved.status !== 'mapped' || !year || year.value === null) return void (cells[column.key] = { value: null, status: hasPossible ? 'possible' : 'none', lines: [] })
+    const note =
+      meaning === 'total_current_assets'
+        ? overdrawnBankNote(comparison, i)
+        : meaning === 'income_tax_payable' && year.lines.some((l) => l.printed < 0)
+          ? NEGATIVE_LIABILITY_NOTE
+          : null
+    cells[column.key] = { value: year.value, status: 'chosen', lines: year.lines.map(line), ...(note ? { note } : {}) }
+  })
+  return cells
+}
+
+/**
+ * A choice staff are about to make, previewed by the engine itself: the figure per period if the
+ * meaning's lines were `rowKeys` (the other choices as they stand). Null where it has no figure.
+ */
+export function previewFigure(comparison: PrintedComparison, mapping: MappingEntry[], meaning: Meaning, rowKeys: string[]): (number | null)[] {
+  const proposed: MappingEntry[] = [
+    ...mapping.filter((e) => e.meaning !== meaning),
+    ...rowKeys.map((rowKey) => ({ meaning, rowKey, label: null, nonePrinted: false, confirmedBy: 'preview', confirmedAt: '' })),
+  ]
+  const cells = figureCells(comparison, proposed, meaning)
+  return comparison.columns.map((c) => cells[c.key]?.value ?? null)
+}
+
 export function resolveKeyFigures({ comparison, mapping, possible, names, dismissed = new Set() }: EngineInput): KeyFigures {
   const proofs = comparisonProof(comparison)
   const periods = comparison.columns.map((c, i) => ({
@@ -140,40 +201,13 @@ export function resolveKeyFigures({ comparison, mapping, possible, names, dismis
     periodEnd: c.periodEnd,
     proof: proofs[i]?.status ?? 'proven',
   }))
-  const held = (i: number): FigureCell | null => (proofs[i]?.status === 'held' ? { value: null, status: 'being_prepared', lines: [], reasons: proofs[i].reasons } : null)
 
   const figures: KeyFigures['figures'] = {}
-  for (const { key: meaning } of SBR_MEANINGS) {
-    const entries = mapping.filter((e) => e.meaning === meaning)
-    const resolved = resolveMeaning(comparison, mapping, meaning)
+  // Every meaning: the SBR key figures and the CVL forms' balance sheet lines.
+  for (const { key: meaning } of MEANINGS) {
     const offered = (possible[meaning] ?? []).filter((p) => !dismissed.has(`${meaning}|${p.rowKey}`))
-    const cells: Record<string, FigureCell> = {}
-    comparison.columns.forEach((column, i) => {
-      const h = held(i)
-      if (h) return void (cells[column.key] = h)
-      if (LOAN_MEANINGS.includes(meaning)) {
-        // Both loan sides from one reading (rulebook rules 1 and 2): each line on the side its section and
-        // sign say, whichever side it was chosen for, a person's own lines netted; a side with no line has
-        // no figure ("—", never $0). A line chosen for the other side counts here even when staff said
-        // this side prints none of its own.
-        const sides = loanSidesAt(comparison, mapping.filter((e) => LOAN_MEANINGS.includes(e.meaning)), i)
-        const side = meaning === 'loan_receivable' ? sides.to : sides.by
-        if (side && side.lines.length > 0) return void (cells[column.key] = { value: side.amount, status: 'chosen', lines: side.lines.map(line) })
-        if (resolved.status === 'none') return void (cells[column.key] = { value: null, status: 'not_printed', lines: [] })
-        return void (cells[column.key] = { value: null, status: offered.length ? 'possible' : 'none', lines: [] })
-      }
-      if (resolved.status === 'none') return void (cells[column.key] = { value: null, status: 'not_printed', lines: [] })
-      const year = resolved.years[i]
-      if (resolved.status !== 'mapped' || !year || year.value === null) return void (cells[column.key] = { value: null, status: offered.length ? 'possible' : 'none', lines: [] })
-      const note =
-        meaning === 'total_current_assets'
-          ? overdrawnBankNote(comparison, i)
-          : meaning === 'income_tax_payable' && year.lines.some((l) => l.printed < 0)
-            ? NEGATIVE_LIABILITY_NOTE
-            : null
-      cells[column.key] = { value: year.value, status: 'chosen', lines: year.lines.map(line), ...(note ? { note } : {}) }
-    })
-    figures[meaning] = { meaning, label: MEANING[meaning].label, origin: origin(entries), cells, possible: offered }
+    const cells = figureCells(comparison, mapping, meaning, offered.length > 0, proofs)
+    figures[meaning] = { meaning, label: MEANING[meaning].label, origin: origin(mapping.filter((e) => e.meaning === meaning)), cells, possible: offered }
   }
 
   // The prediction's inputs: the latest balance sheet's figures, from the same reading as the periods above.
@@ -193,6 +227,7 @@ export function resolveKeyFigures({ comparison, mapping, possible, names, dismis
     : { value: loan.amount, status: 'chosen', from, lines: loan.receivableLines.map(line), message: loan.note ?? null, possible: loan.possible?.lines ?? [] }
   return {
     engineVersion: ENGINE_VERSION,
+    confirmed: mappingConfirmed(mapping),
     periods,
     figures,
     prediction: {
@@ -205,5 +240,6 @@ export function resolveKeyFigures({ comparison, mapping, possible, names, dismis
       bankOverdraft: input(f.bankOverdraft),
       tradeSuppliers: input(f.tradeSuppliers),
     },
+    detail: { financials: f, directorLoan: loan, loanYears: loanHistory(comparison, mapping) },
   }
 }
