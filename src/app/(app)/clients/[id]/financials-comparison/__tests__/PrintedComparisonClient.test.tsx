@@ -169,6 +169,28 @@ describe('PrintedComparisonClient', () => {
     expect(within(total).getAllByRole('button', { name: /Where 1,455 comes from/ }).length).toBeGreaterThan(0)
   })
 
+  it('every card’s big number is the current period, "—" included; the bar is orange only when staff must act', () => {
+    const c = comparison()
+    const auto = autoMapping(c, [])
+    const effective = [...auto.entries]
+    const kf = resolveKeyFigures({ comparison: c, mapping: effective, possible: auto.possible, names: {} })
+    const rows = headlineRowsFrom(kf, effective, NO_ICA).map((row) =>
+      // As Aziz Hoque's Credit: earlier years have a figure, the current period none, nothing waits.
+      row.key === 'net_profit' ? { ...row, cells: row.cells.map((cell, i) => (i === row.cells.length - 1 ? { kind: 'blank' as const, why: null } : cell)) } : row,
+    )
+    render(<PrintedComparisonClient clientId="client-1" clientName="Example Pty Ltd" comparison={c} mapping={effective} suggestions={suggestMapping(c)} rows={rows} />)
+    const card = screen.getByTestId('headline-cards').querySelector('[data-card="net_profit"]') as HTMLElement
+    const big = card.querySelector('p.text-lg') as HTMLElement
+    expect(big.previousElementSibling?.textContent).toBe('Current period')
+    expect(big.textContent).toBe('—')
+    expect(card.className).not.toContain('border-t-warning')
+    // Waiting for staff: no current figure and a possible line.
+    cleanup()
+    const waiting = rows.map((row) => (row.key === 'net_profit' ? { ...row, needsAction: true } : row))
+    render(<PrintedComparisonClient clientId="client-1" clientName="Example Pty Ltd" comparison={c} mapping={effective} suggestions={suggestMapping(c)} rows={waiting} />)
+    expect((screen.getByTestId('headline-cards').querySelector('[data-card="net_profit"]') as HTMLElement).className).toContain('border-t-warning')
+  })
+
   it('switches to Table and back, and remembers the choice', async () => {
     const user = userEvent.setup()
     renderPage()

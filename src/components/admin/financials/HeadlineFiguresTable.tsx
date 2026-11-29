@@ -225,11 +225,16 @@ export function valueSource(row: HeadlineRow, cell: Extract<HeadlineRow['cells']
   return cell.note ? { ...source, from: [...source.from, cell.note] } : source
 }
 
-const EDGE: Record<LineStatus | 'ica', string> = {
-  confirmed: 'border-t-success',
-  suggested: 'border-t-warning',
-  not_found: 'border-t-destructive border-dashed',
-  ica: 'border-t-accent',
+/**
+ * The card's top bar (29 Nov 2026): the attention colour ONLY when staff need to act (the current
+ * period has no figure and possible lines wait); green when the figure has lines; the ATO balance
+ * accent; otherwise plain (nothing printed, nothing to do).
+ */
+function edgeOf(row: HeadlineRow): string {
+  if (!row.meaning) return 'border-t-accent'
+  if (row.needsAction) return 'border-t-warning'
+  if (row.status === 'confirmed' || row.cells.some((c) => c.kind === 'value')) return 'border-t-success'
+  return 'border-t-border'
 }
 
 /**
@@ -253,8 +258,11 @@ function HeadlineCards({
   return (
     <div data-testid="headline-cards" className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
       {rows.map((row) => {
-        const shown = row.cells.map((c, i) => ({ c, i })).filter(({ c }) => c.kind === 'value' || c.kind === 'ica')
-        const latest = shown[shown.length - 1]
+        // The big number is always the CURRENT (latest) period, "—" included: an earlier year's figure in
+        // large type reads as a current balance (29 Nov 2026). Every year is in the list below.
+        const lastIndex = comparison.columns.length - 1
+        const current = row.cells.at(-1)
+        const latest = current && lastIndex >= 0 ? { c: current, i: lastIndex } : undefined
         const lines = [...new Set(row.cells.flatMap((c) => (c.kind === 'value' ? c.lines.map((l) => l.label.trim()) : [])))]
         const cellView = (c: HeadlineRow['cells'][number], i: number) =>
           c.kind === 'held' ? (
@@ -275,7 +283,8 @@ function HeadlineCards({
             key={row.key}
             data-card={row.key}
             data-status={row.status ?? undefined}
-            className={cn('rounded-lg border border-border/60 border-t-4 bg-card p-3', EDGE[row.status ?? 'ica'])}
+            data-needs-action={row.needsAction ? 'yes' : undefined}
+            className={cn('rounded-lg border border-border/60 border-t-4 bg-card p-3', edgeOf(row))}
           >
             <div className="text-[11px] font-semibold uppercase tracking-wide text-foreground/55">
               {row.meaning ? <LineLabel row={row} meaning={row.meaning} onOpen={onOpen} /> : row.label}

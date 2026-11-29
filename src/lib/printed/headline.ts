@@ -60,6 +60,11 @@ export interface HeadlineRow {
   notPrinted: boolean
   entries: MappingEntry[]
   cells: HeadlineCell[]
+  /**
+   * Staff need to act: the current period has no figure and possible lines wait for "use it?" (the
+   * only case the card's bar shows the attention colour; 29 Nov 2026).
+   */
+  needsAction?: boolean
 }
 
 /** Said in the ⓘ of an income tax payable figure printed below zero (Gabby, 25 Nov 2026). */

@@ -38,6 +38,9 @@ export function headlineRowsFrom(kf: KeyFigures, mapping: MappingEntry[], ica: I
     }
     const figure = kf.figures[row.meaning]
     const entries = mapping.filter((e) => e.meaning === row.meaning)
+    // The two loan sides are one reading (rulebook rule 1): lines chosen for either side answer both rows.
+    const loanRow = row.meaning === 'loan_receivable' || row.meaning === 'loan_payable'
+    const answered = loanRow ? mapping.some((e) => e.meaning === 'loan_receivable' || e.meaning === 'loan_payable') : entries.length > 0
     const cells = kf.periods.map((p): HeadlineCell => {
       const cell = figure?.cells[p.key]
       if (!cell) return { kind: 'blank', why: null }
@@ -46,14 +49,17 @@ export function headlineRowsFrom(kf: KeyFigures, mapping: MappingEntry[], ica: I
       return { kind: 'value', value: cell.value, lines: cell.lines.map(mappedLine), ...(cell.note ? { note: cell.note } : {}) }
     })
     const anyValue = cells.some((c) => c.kind === 'value')
+    const current = kf.periods.at(-1)
+    const currentCell = current ? figure?.cells[current.key] : undefined
     return {
       key: row.meaning,
       label: row.label,
       meaning: row.meaning,
-      status: entries.length ? 'confirmed' : anyValue ? 'suggested' : 'not_found',
+      status: answered ? 'confirmed' : anyValue ? 'suggested' : 'not_found',
       notPrinted: entries.length > 0 && entries.every((e) => e.nonePrinted),
       entries,
       cells,
+      needsAction: !!currentCell && currentCell.value === null && currentCell.status !== 'being_prepared' && (figure?.possible.length ?? 0) > 0,
     }
   })
 }

@@ -35,6 +35,9 @@ describe('a trust with a beneficiary account, an unnamed loan and owner drawings
     r(NCL, 'Loan', 'line', -2_875.5, -2_875.5),
     r(NCL, 'Pat Example - Drawings', 'line', -900_000, -800_000),
     r(NCL, 'Pat Example - Share of Profit', 'line', 170_000, 170_000),
+    // A second beneficiary: several owners, so "Owner A Drawings" is a possible line (rulebook rule 4).
+    r(NCL, 'Jo Sample - Drawings', 'line', -2_080, -2_080),
+    r(NCL, 'Jo Sample - Share of Profit', 'line', 2_080, 2_080),
   ])
   const names = { directors: ['Pat Example'], parties: [] }
   const auto = autoMapping(c, [], names)
@@ -51,6 +54,17 @@ describe('a trust with a beneficiary account, an unnamed loan and owner drawings
   it('the prediction uses the same Debit, with the possible lines beside it, never a blocker', () => {
     expect(kf.prediction.directorLoanReceivable).toMatchObject({ value: 730_000, status: 'chosen', message: null })
     expect(kf.prediction.directorLoanReceivable.possible.map((p) => p.label).sort()).toEqual(['Loan', 'Owner A Drawings'])
+  })
+})
+
+describe('"Owner A Drawings" with a sole owner on record', () => {
+  it('counts as the client\'s own account, on the side its section and sign say', () => {
+    const c = sheet([r(['Liabilities'], 'Current Liabilities', 'heading', null, null), r(CL, 'Owner A Drawings', 'line', -3_801.13, null)])
+    const names = { directors: ['Pat Example'], parties: [] }
+    const auto = autoMapping(c, [], names)
+    const kf = resolveKeyFigures({ comparison: c, mapping: auto.entries, possible: auto.possible, names })
+    expect(kf.figures.loan_receivable?.cells.FY2026).toMatchObject({ value: 3_801.13, status: 'chosen' })
+    expect(kf.figures.loan_receivable?.cells.FY2026.lines[0].hint).toContain('Printed as a negative amount under Current Liabilities')
   })
 })
 

@@ -15,8 +15,10 @@ import type { ComparisonRow } from '@/lib/printed/compare'
  *      account: netted within the person, never across people.
  *   3. NAMES, matched by name and not by the exact label: the client, the trust, the trustee or
  *      related company, the directors, the beneficiaries.
- *   4. NEVER AUTOMATIC: lines naming nobody ("Loan", "Loans 2019", "Owner A Drawings", "Suspense")
- *      and loans naming someone else. At most a possible line, which staff decide.
+ *   4. NEVER AUTOMATIC: lines naming nobody ("Loan", "Loans 2019", "Drawings", "Suspense") and loans
+ *      naming someone else. At most a possible line, which staff decide. "Owner A" lines ("Owner A
+ *      Drawings", "Owner A Funds Introduced") count as the client's own account only when the client
+ *      is the sole director/owner on record (ownersOnRecord); otherwise they are possible lines too.
  */
 
 export type LoanSide = 'debit' | 'credit'
@@ -146,13 +148,60 @@ const DRAWINGS = /\bdrawings?\b/i
 export const SUSPENSE = /\bsuspense\b/i
 
 /**
- * Why a line is never chosen automatically for a director loan account (staff decide), or null.
- * `named` says whether the line names the client, a director or another related party.
+ * "Owner A" lines, Xero's owner account ("Owner A Drawings", "Owner A Funds Introduced"): the client's
+ * own account ONLY when the client is the sole director/owner on record; with several directors,
+ * owners or partners (or none on record) they are possible lines (the user, 29 Nov 2026).
  */
-export function neverAutomatic(label: string, named: boolean): string | null {
+export const OWNER_A_LINE = /^owner\s+[a-z]\s+(drawings?|funds\s+introduced|capital\s+introduced)$/i
+/** "Owner B …": a second owner account, so more than one owner. */
+const OTHER_OWNER_LINE = /^owner\s+([b-z])\s+/i
+/** "Paid up Share Capital - Jane Example", "Ordinary Shares - Jane Example": a shareholder the statements name. */
+const SHARES_NAMED = /\b(share capital|shares?)\b[^-–]*[-–]\s*(.+)$/i
+/** "Profit Distribution - Jane Example", "Beneficiary - Jane Example". */
+const BENEFICIARY_NAMED = /\b(distributions?|beneficiar(y|ies)'?s?'?(\s+accounts?)?)\s*[-–:]\s*(.+)$/i
+
+/**
+ * The owners on record (rule 4's "sole owner"): the directors on file, and everyone the balance sheet
+ * itself names as an owner: a shareholder ("Share Capital - <name>"), a person with their own account
+ * lines ("<name> - Drawings"), a beneficiary, or a second owner account ("Owner B …"). By name, once each.
+ */
+export function ownersOnRecord(directors: readonly string[], balanceSheetLabels: readonly string[]): string[] {
+  const owners = new Map<string, string>()
+  const add = (name: string) => {
+    const n = name.trim()
+    if (/[a-z]{2,}/i.test(n)) owners.set(personKey(n), n)
+  }
+  directors.forEach(add)
+  for (const label of balanceSheetLabels) {
+    const t = label.trim()
+    const p = personAccount(t)
+    if (p) add(p.name)
+    const s = SHARES_NAMED.exec(t)
+    if (s) add(s[2])
+    const b = BENEFICIARY_NAMED.exec(t)
+    if (b) add(b[4])
+    const o = OTHER_OWNER_LINE.exec(t)
+    if (o && o[1].toLowerCase() !== 'a') add(`Owner ${o[1].toUpperCase()}`)
+  }
+  // Two directors' names that are the same person ("Pat Example" and "Example Pat") are not two owners.
+  return [...owners.values()].filter((n, i, all) => !all.slice(0, i).some((m) => namesDirector(n, [m])))
+}
+
+/**
+ * Why a line is never chosen automatically for a director loan account (staff decide), or null.
+ * `named` says whether the line names the client, a director or another related party; `owners` are
+ * the owners on record (ownersOnRecord), for the "Owner A" lines.
+ */
+export function neverAutomatic(label: string, named: boolean, owners: readonly string[] = []): string | null {
   const t = label.trim()
   if (SUSPENSE.test(t)) return 'A suspense account: what it holds is not yet anybody’s loan.'
   if (UNNAMED_LOAN.test(t)) return 'A loan naming nobody: no lender, person or vehicle is printed with it.'
+  if (OWNER_A_LINE.test(t)) {
+    if (owners.length === 1) return null
+    return owners.length === 0
+      ? 'An owner account naming nobody, and no director or owner is on record.'
+      : `An owner account naming nobody, and the client has ${owners.length} directors or owners on record.`
+  }
   if (DRAWINGS.test(t) && !personAccount(t) && !named) return 'Drawings naming nobody (money taken out by an owner).'
   return null
 }

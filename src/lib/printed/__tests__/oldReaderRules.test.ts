@@ -58,8 +58,11 @@ describe('loan accounts (old labels.ts isDirectorLoanLabel / classifyLoan, lineC
   it('"Owner … Funds Introduced" is owed by the company under liabilities, and to it under assets', () => {
     const liability = sheet([r(CL, 'Owner Example Person Funds Introduced', 'line', 40_667.15)])
     expect(label(liability, suggestMapping(liability).loan_payable)).toEqual(['Owner Example Person Funds Introduced'])
+    // "Owner A …" names nobody: the client's own account only with a sole owner on record (29 Nov 2026).
     const asset = sheet([r(CA, 'Owner A Funds Introduced', 'line', 1_000)])
-    expect(label(asset, suggestMapping(asset).loan_receivable)).toEqual(['Owner A Funds Introduced'])
+    expect(label(asset, suggestMapping(asset, { directors: ['Pat Example'] }).loan_receivable)).toEqual(['Owner A Funds Introduced'])
+    expect(suggestMapping(asset).loan_receivable).toEqual([])
+    expect(suggestMapping(asset, { directors: ['Pat Example', 'Sam Other'] }).loan_receivable).toEqual([])
   })
 
   it('vehicles, plant and lenders are finance, never a related party; "Van Nguyen" is a person', () => {
