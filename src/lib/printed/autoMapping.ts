@@ -44,7 +44,18 @@ export interface PossibleLine {
   /** The column it is printed in ("FY2025", "current"). */
   column: string | null
   why: string
+  /**
+   * Not counted and nothing for staff to do (the user, 29 Nov 2026): a loan naming an outside person
+   * or company, or a line the AI or the rules left out. Shown only in a collapsed, neutral "Other loans
+   * on the balance sheet (not counted)" list: no button, no colour, never blocking.
+   */
+  notCounted?: true
+  /** An unclear line the AI counted (unclearLines.ts): an entry, "Chosen by AI — change"; `why` says why. */
+  aiChosen?: true
 }
+
+/** Why an outside person's or company's loan is not counted (rulebook rule 3). */
+export const OUTSIDE_LOAN = 'Names someone who is not the client, a director, a shareholder, a beneficiary or a related company: not counted.'
 
 export interface AutoMapping {
   /** Auto entries for meanings staff have not confirmed (confirmedBy 'auto', autoRule set). */
@@ -151,11 +162,14 @@ export function autoMapping(
     if (unknown.length > 0) {
       possible[m] = unknown.flatMap((l) => {
         const r = rows.find((x) => x.key === l.rowKey)
-        return r ? [describe(r, l.possibleOnly ?? 'A loan naming a person who is not the client, a director, a beneficiary or the trustee company on file.')] : []
+        if (!r) return []
+        // An outside person's or company's loan: listed as not counted, never a possible line.
+        return [l.unknownPerson ? { ...describe(r, l.possibleOnly ?? OUTSIDE_LOAN), notCounted: true as const } : describe(r, l.possibleOnly!)]
       })
     }
     const certain = suggested[m].filter((l) => !l.unknownPerson && !l.possibleOnly)
-    if (unknown.length > 0 && certain.length === 0) continue
+    // Only outside loans (not counted): nothing waits, the figure is "not printed" below. Unclear lines wait for the AI.
+    if (unknown.some((l) => l.possibleOnly && !l.unknownPerson) && certain.length === 0) continue
     if (certain.length > 0) {
       for (const l of certain) {
         const r = rows.find((x) => x.key === l.rowKey)

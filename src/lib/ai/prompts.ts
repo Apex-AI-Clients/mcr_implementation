@@ -56,7 +56,7 @@ Respond with ONE JSON object and nothing else, keyed by the figure keys above, e
 export const KEY_FIGURE_CHECK_PROMPT_TEMPLATE = `
 You check the key figures of an Australian business's financial statements. Work each key figure out yourself, for every period, from the printed lines below. You are not shown anyone else's answer.
 
-Names are replaced: [client] is the business itself (or its trust), [director n] a director, [beneficiary n] a beneficiary of the trust, [related company n] a related company (such as the trustee company), [person n] someone else. The same placeholder is always the same person. [number] and [address] are masked.
+Names are replaced: [client] is the business itself (or its trust), [director n] a director, [shareholder n] a shareholder, [beneficiary n] a beneficiary of the trust, [related company n] a related company (such as the trustee company), [person n] someone else. The same placeholder is always the same person. [number] and [address] are masked.
 
 PERIODS: {periods}
 
@@ -75,6 +75,23 @@ LINES (id: statement › headings › label | each period's amount as printed; "
 For every key figure and every period, list the lines that make up the figure and how much each contributes: a positive contribution adds to the figure, a negative one takes from it. The size of a contribution is always the line's printed amount for that period. A figure with no line for a period is [].
 
 Respond with ONE JSON object and nothing else: {"<figure key>": {"<period>": [{"id": <line id>, "amount": <contribution>}, ...], ...}, ...}, with every figure key and every period above. No markdown, no code fence, no explanation.
+`.trim()
+
+/**
+ * Genuinely unclear director-loan lines (src/lib/ai/unclearLines.ts; the user, 29 Nov 2026): labels,
+ * headings and where each line is printed only, never an amount. Claude decides; staff do nothing.
+ */
+export const UNCLEAR_LINES_PROMPT_TEMPLATE = `
+You decide whether some printed lines of an Australian business's balance sheet are part of the director loan accounts: money between the business and its own directors, owners, partners, shareholders, beneficiaries, the [client]'s trust or a related company (loans to or from them, their drawings, funds or capital introduced). Bank, vehicle or equipment finance, credit cards, super, tax, trade creditors, suspense or clearing accounts, and loans from outside people or companies are NOT.
+
+Names are replaced: [client] is the business itself (or its trust), [director n] a director, [shareholder n] a shareholder, [beneficiary n] a beneficiary, [related company n] a related company, [person n] someone else. [number] and [address] are masked. "Owner A" is the accounting software's own name for the business owner's account.
+
+LINES (id: headings › label, and how it is printed):
+{lines}
+
+For each line answer "counted" (it is part of the director loan accounts), "not_counted" (it is not), or "unclear" (you cannot tell from the label). Use "unclear" whenever you are not sure.
+
+Respond with ONE JSON object and nothing else, keyed by line id: {"1": {"verdict": "counted", "reason": "one short plain-English sentence"}, ...}. No markdown, no code fence.
 `.trim()
 
 export const LODGEMENT_SUMMARY_PROMPT_TEMPLATE = `

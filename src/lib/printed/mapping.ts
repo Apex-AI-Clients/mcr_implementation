@@ -1,6 +1,6 @@
 import type { CellSource, ComparisonColumn, ComparisonRow, PrintedComparison } from './compare'
 import { KEY_FIGURES, MEANING, MEANINGS, type Meaning } from './meanings'
-import { lineRank, namesDirector, personAccount, personKey, suggestMapping, type RelatedNames } from './dictionary'
+import { lineRank, personAccount, personKey, suggestMapping, type RelatedNames } from './dictionary'
 import { chosenOnOtherSideNote, onCreditSide, sideHint, sideOf, type LoanSide } from '@/lib/keyFigures/rulebook'
 import { SUBTRACTED } from './verify'
 import { comparisonProof, heldMessage } from './proof'
@@ -328,15 +328,14 @@ export function loanHistory(comparison: PrintedComparison, mapping: MappingEntry
 export type DismissedLines = ReadonlySet<string>
 
 /** Words of a director or related-party loan account, and drawings (Gabby, 18 Nov 2026). */
-const LOAN_LIKE = /\b(loans?|directors?|shareholders?|related|associates?|associated|beneficiar(y|ies)|drawings?)\b/i
-const BANK_FINANCE = /\b(hire purchase|chattel|mortgage|equipment finance|unexpired interest|lease)\b/i
-const DRAWINGS_LINE = /\bdrawings?\b/i
 
 export function predictionFinancials(
   comparison: PrintedComparison,
   mapping: MappingEntry[],
   names: RelatedNames = {},
-  dismissed: DismissedLines = new Set(),
+  // Kept for callers: a line staff said is not a loan account is listed as not counted (engine), never offered here.
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  _dismissed: DismissedLines = new Set(),
 ): PredictionFinancials {
   // The latest column the balance sheet prints anything in.
   const index = balanceSheetColumns(comparison).pop()
@@ -381,16 +380,6 @@ export function predictionFinancials(
       .map((k) => rows.find((row) => row.key === k))
       .filter((row): row is ComparisonRow => !!row && index !== undefined && row.cells[index].printed)
       .map((row) => row.label)
-  // Only a line that may be owed TO the company holds the Debit input: on the Debit side by its section
-  // and sign in the latest column (readLoanLine), and not one staff said is not a loan account. A named
-  // lender printed on the Credit side ("Loan - Farzana Yen" 5,000 under liabilities) never does: it has
-  // no "Not a loan account" to answer, so it would wait for ever (Aziz Hoque, 28 Nov 2026).
-  const debitSide = (k: string) => {
-    const row = rows.find((x) => x.key === k)
-    const v = row && index !== undefined ? row.cells[index].value : null
-    return !!row && !dismissed.has(`loan_receivable|${k}`) && (typeof v !== 'number' || v === 0 || (onCreditSide(row) ? v < 0 : v > 0))
-  }
-  const loanCandidates = unmapped([...suggested.loan_receivable, ...suggested.loan_payable].filter(debitSide))
   const atoCandidates = unmapped(suggested.ato_debt)
 
   // The loan accounts in the latest column (loanSidesAt).
@@ -400,63 +389,24 @@ export function predictionFinancials(
   const atoDebt = figure('ato_debt')
   const notIdentified: PredictionFinancials['notIdentified'] = {}
   const recv = resolveMeaning(comparison, mapping, 'loan_receivable')
-  const sheet = column ? balanceSheetLabel(column).replace(/^Current period to/, 'the current period to') : ''
-  // Lines on the latest balance sheet that may be the director loan account (Debit): a loan, director,
-  // shareholder, related, associate, beneficiary or drawings line, or one naming a director; never a line
-  // mapped to anything (the Credit side included), bank finance, or one staff said is not a loan account.
-  const possibleLoans: PossibleLoanLine[] =
-    column && index !== undefined
-      ? (comparison.tables.find((t) => t.kind === 'balance_sheet')?.rows ?? [])
-          .filter((r) => r.style === 'line' && r.cells[index].printed && !mappedKeys.has(r.key) && !dismissed.has(`loan_receivable|${r.key}`))
-          .filter((r) => !BANK_FINANCE.test(r.label) && (LOAN_LIKE.test(r.label) || namesDirector(r.label, names.directors ?? [])))
-          // Only a line the section-and-sign rule puts on the Debit side (readLoanLine): positive under
-          // assets, negative under liabilities or equity. A positive equity line ("Owner A Drawings
-          // 44,952.22") is a Credit, never a Debit candidate (24 Nov 2026).
-          .filter((r) => {
-            const v = r.cells[index].value
-            return typeof v !== 'number' || v === 0 || (onCreditSide(r) ? v < 0 : v > 0)
-          })
-          .map((r) => ({
-            rowKey: r.key,
-            label: r.label.trim(),
-            value: typeof r.cells[index].value === 'number' ? (r.cells[index].value as number) : null,
-            hint: typeof r.cells[index].value === 'number' ? sideHint(r, r.cells[index].value as number) : `Printed under ${r.path.join(' › ') || 'the balance sheet'}`,
-          }))
-      : []
-  const drawings = possibleLoans.filter((l) => DRAWINGS_LINE.test(l.label))
-  // The confirmed lines are not on the latest balance sheet (a new layout, MBM FY2026): $0 only when the
-  // year is proven and nothing on it looks like a director loan; otherwise the possible lines, and wait.
-  const linesGone = column && index !== undefined && recv.status === 'mapped' && recv.years[index].lines.length === 0 && loanReceivable === null
-  if (linesGone && possibleLoans.length === 0 && comparisonProof(comparison)[index!]?.status !== 'held') {
+  // Nothing blocks the prediction because of possible lines (the user, 29 Nov 2026): a Debit with no counted
+  // line on the latest (proven) balance sheet is nil, with its note. Unclear lines are decided by the AI;
+  // outside loans are listed as not counted. Only a balance sheet still being prepared, or none read, waits.
+  if (column && index !== undefined && loanReceivable === null) {
     const before = [...recv.years.slice(0, index)].reverse().find((y) => y.value !== null)
     loanReceivable = {
-      source: columnSourceLabel(column!),
-      asOf: column!.periodEnd,
+      source: columnSourceLabel(column),
+      asOf: column.periodEnd,
       amount: 0,
       lines: [],
-      note: `Not printed on the ${balanceSheetLabel(column!)}${before ? `; printed in the ${balanceSheetLabel(before.column)} as $${Math.round(before.value!).toLocaleString('en-AU')}` : ''}.`,
+      note:
+        recv.status === 'mapped' && before
+          ? `Not printed on the ${balanceSheetLabel(column)}; printed in the ${balanceSheetLabel(before.column)} as $${Math.round(before.value!).toLocaleString('en-AU')}.`
+          : `No director loan line is counted on the ${balanceSheetLabel(column)}: nil.`,
     }
   }
-  // Possible lines hold the input ONLY when it would otherwise have no value at all (the user, 28 Nov
-  // 2026): beside a figure from chosen lines they are optional additions, never a blocker.
-  const waitingOn = loanReceivable === null ? [...new Set([...loanCandidates, ...(linesGone ? possibleLoans.map((l) => l.label) : drawings.map((l) => l.label))])] : []
-  const offered = possibleLoans.filter((l) => waitingOn.includes(l.label))
-  const possibleLoanLines = {
-    lines: loanReceivable !== null ? possibleLoans : [],
-    confirmedRowKeys: mapping.filter((e) => e.meaning === 'loan_receivable' && !e.nonePrinted).map((e) => e.rowKey),
-  }
-  if (column && loanReceivable === null) {
-    const lead = recv.status === 'mapped' && recv.years[index!]?.lines.length === 0 ? `The confirmed lines aren't on the ${sheet}.` : recv.status === 'mapped' ? `${sheet.startsWith('the ') ? `T${sheet.slice(1)}` : `The ${sheet}`} also prints a line that may be money owed to the company.` : 'No line is confirmed for money owed to the company.'
-    notIdentified.loanReceivable = {
-      message:
-        waitingOn.length > 0
-          ? `${lead} The prediction uses the latest balance sheet (${sheet}), which prints ${waitingOn.map((l) => `“${l}”`).join(', ')}: use it, or say it is not a loan account.`
-          : `${lead} The prediction uses the latest balance sheet (${sheet}): choose the line, or confirm none is printed.`,
-      candidates: waitingOn,
-      possible: offered,
-      confirmedRowKeys: mapping.filter((e) => e.meaning === 'loan_receivable' && !e.nonePrinted).map((e) => e.rowKey),
-    }
-  }
+  // Kept for the page's shape: no line is ever offered beside the figure any more.
+  const possibleLoanLines = { lines: [] as PossibleLoanLine[], confirmedRowKeys: mapping.filter((e) => e.meaning === 'loan_receivable' && !e.nonePrinted).map((e) => e.rowKey) }
   if (!column) {
     notIdentified.loanReceivable = { message: 'No balance sheet has been read yet — upload the financial statements, then choose the line.', candidates: [] }
   }

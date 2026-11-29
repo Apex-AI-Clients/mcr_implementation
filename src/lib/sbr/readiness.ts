@@ -39,7 +39,8 @@ export const STATUS_LABEL: Record<ReadinessStatus, string> = {
   processing: 'Processing',
   ready: 'Ready',
   failed: 'Failed',
-  needs_review: 'Needs review',
+  // Neutral (29 Nov 2026): only a balance sheet still being prepared (two scan readings differ) waits.
+  needs_review: 'Being prepared',
   needs_files: 'Needs more files',
 }
 
@@ -163,18 +164,10 @@ function financialsItem(input: ReadinessInput): ReadinessItem {
     if ((f.heldReasons ?? []).length > 0) {
       return { ...item(input, 'financials', 'needs_review', `Being prepared: ${f.heldReasons!.join('; ')}.`, href), canRunNow: false }
     }
-    const then = f.mappingConfirmed ? '' : ' Then confirm the key figures on the comparison page.'
-    return { ...item(input, 'financials', 'needs_files', `${fewYearsNote(read)}${then}`, href), canRunNow: false }
+    return { ...item(input, 'financials', 'needs_files', fewYearsNote(read), href), canRunNow: false }
   }
-  if (!f.mappingConfirmed) {
-    return item(
-      input,
-      'financials',
-      'needs_review',
-      'Confirm the key figures (revenue, net profit, net assets, ATO debt, loan accounts) on the comparison page.',
-      href,
-    )
-  }
+  // The key figures are the rules' and the AI's (the user, 29 Nov 2026): staff never have to confirm
+  // them to predict. "Confirm key figures" stays on the comparison page, optional.
   // An uncertain scan reading of the year the prediction uses: it waits (Gabby, 18 Nov 2026). No "Run now": staff choose the figures.
   if ((f.heldReasons ?? []).length > 0) {
     return { ...item(input, 'financials', 'needs_review', `Being prepared: ${f.heldReasons!.join('; ')}.`, href), canRunNow: false }

@@ -32,6 +32,8 @@ export interface MaskRecords {
   relatedCompanies: string[]
   /** As the statements name them ("Profit Distribution - Jane Example", "Jane Example - Share of Profit"). */
   beneficiaries: string[]
+  /** As the balance sheet names them ("Paid Up Share Capital - Jane Example"): related parties (29 Nov 2026). */
+  shareholders?: string[]
 }
 
 /** Lower-case words that are never a name: accounting words, and the small words between them. */
@@ -106,12 +108,13 @@ export class LabelMasker {
       directors: clean(records.directors),
       relatedCompanies: clean(records.relatedCompanies),
       beneficiaries: clean(records.beneficiaries),
+      shareholders: clean(records.shareholders ?? []),
     }
   }
 
   /** The placeholder a name takes, by role from our records; anyone else is a [person n]. */
   private placeholderFor(name: string): string {
-    const { client, directors, relatedCompanies, beneficiaries } = this.records
+    const { client, directors, relatedCompanies, beneficiaries, shareholders = [] } = this.records
     const key = personKey(name)
     let tag: string | null = null
     const d = directors.findIndex((x) => personKey(x) === key || namesDirector(name, [x]))
@@ -123,6 +126,10 @@ export class LabelMasker {
       else {
         const b = beneficiaries.findIndex((x) => personKey(x) === key || namesDirector(name, [x]))
         if (b >= 0) tag = `[beneficiary ${b + 1}]`
+        else {
+          const s = shareholders.findIndex((x) => personKey(x) === key || namesDirector(name, [x]))
+          if (s >= 0) tag = `[shareholder ${s + 1}]`
+        }
       }
     }
     if (!tag) {
@@ -135,12 +142,13 @@ export class LabelMasker {
 
   /** Every name on our records, longest first, with the placeholder it takes. */
   private known(): { name: string; tag: string }[] {
-    const { client, directors, relatedCompanies, beneficiaries } = this.records
+    const { client, directors, relatedCompanies, beneficiaries, shareholders = [] } = this.records
     const all = [
       ...directors.map((name, i) => ({ name, tag: `[director ${i + 1}]` })),
       ...client.map((name) => ({ name, tag: '[client]' })),
       ...relatedCompanies.map((name, i) => ({ name, tag: `[related company ${i + 1}]` })),
       ...beneficiaries.map((name, i) => ({ name, tag: `[beneficiary ${i + 1}]` })),
+      ...shareholders.map((name, i) => ({ name, tag: `[shareholder ${i + 1}]` })),
     ]
     return all.sort((a, b) => b.name.length - a.name.length)
   }

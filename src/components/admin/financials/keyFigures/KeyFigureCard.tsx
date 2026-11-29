@@ -2,7 +2,7 @@
 
 import { useState } from 'react'
 import { useRouter } from 'next/navigation'
-import { AlertCircle, Check, CheckCircle2, Pencil, Wand2 } from 'lucide-react'
+import { Check, CheckCircle2, Pencil, Wand2 } from 'lucide-react'
 import { Badge } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
 import { describeLine } from '@/lib/printed/picker'
@@ -15,6 +15,7 @@ import { formatPrinted } from '@/lib/printed/csv'
 import { isBeneficiaryAccount, isDiv7A } from '@/lib/printed/dictionary'
 import { KeyFigurePicker } from './KeyFigurePicker'
 import { YearValues, rowValues } from './YearValues'
+import { NotCountedLines } from './NotCountedLines'
 import { previewFigure } from '@/lib/keyFigures/engine'
 import { dateText } from '@/lib/dates'
 
@@ -56,6 +57,8 @@ export function keyFigureStatus(entries: MappingEntry[], suggestion: string[]): 
 
 /** Auto-selected (autoMapping.ts), not chosen by staff: counts as confirmed, labelled "Auto-selected". */
 export const isAutoSelected = (entries: MappingEntry[]) => entries.length > 0 && entries.every((e) => !!e.autoRule)
+/** Chosen by the AI (an unclear line it counted, or its key-figure choice): "Chosen by AI — change". */
+export const isAiChosen = (entries: MappingEntry[]) => entries.some((e) => (e.autoRule ?? '').startsWith('Chosen by AI'))
 
 interface Props {
   clientId: string
@@ -80,7 +83,10 @@ interface Props {
  * staff say "Yes, that's right" or choose another; then Confirmed, by whom
  * and when, with "Change".
  */
-export function KeyFigureCard({ clientId, comparison, meaning, entries, suggestion, aiSuggested = false, possible = [], choosing = false, onDone }: Props) {
+export function KeyFigureCard({ clientId, comparison, meaning, entries, suggestion, aiSuggested = false, possible: allPossible = [], choosing = false, onDone }: Props) {
+  // Lines listed as not counted are shown collapsed and neutral, never offered (the user, 29 Nov 2026).
+  const possible = allPossible.filter((p) => !p.notCounted)
+  const notCounted = allPossible.filter((p) => p.notCounted)
   const info = MEANING[meaning]
   const { confirm, saving, error } = useConfirmKeyFigures(clientId)
   const [picking, setPicking] = useState(choosing)
@@ -116,7 +122,7 @@ export function KeyFigureCard({ clientId, comparison, meaning, entries, suggesti
           {status === 'confirmed' && auto ? (
             <Badge variant="accent">
               <Wand2 className="h-3 w-3" aria-hidden />
-              Auto-selected
+              {isAiChosen(entries) ? 'Chosen by AI' : 'Auto-selected'}
             </Badge>
           ) : status === 'confirmed' ? (
             <Badge variant="success">
@@ -124,11 +130,11 @@ export function KeyFigureCard({ clientId, comparison, meaning, entries, suggesti
               Confirmed by {confirmedBy.confirmedBy}, {shortDate(confirmedBy.confirmedAt)}
             </Badge>
           ) : status === 'suggested' ? (
-            <Badge variant="warning">{aiSuggested ? 'Suggested by AI' : 'Suggested'}</Badge>
+            <Badge variant="muted">{aiSuggested ? 'Suggested by AI' : 'Suggested'}</Badge>
           ) : possible.length > 0 ? (
-            <Badge variant="warning">Check the possible line</Badge>
+            <Badge variant="muted">A possible line, if you want it</Badge>
           ) : (
-            <Badge variant="destructive">Not found</Badge>
+            <Badge variant="muted">No line</Badge>
           )}
         </div>
       </div>
@@ -169,22 +175,21 @@ export function KeyFigureCard({ clientId, comparison, meaning, entries, suggesti
             <YearValues columns={comparison.columns} values={previewFigure(comparison, [], meaning, lines.map((l) => l.key))} />
           </div>
         )}
-        {missing > 0 && <p className="text-xs text-warning">A chosen line is no longer printed. Choose again.</p>}
+        {missing > 0 && <p className="text-xs text-foreground/60">A chosen line is no longer printed; the figure uses the lines that are.</p>}
         {[...new Set(entries.map((e) => e.updatedNote).filter((n): n is string => !!n))].map((note) => (
-          <p key={note} className="text-[11px] font-medium text-warning">
+          <p key={note} className="text-[11px] text-foreground/60">
             {note}
           </p>
         ))}
         {auto && rules.length > 0 && (
           <p className="text-[11px] text-foreground/55">
-            Auto-selected: {rules.join(' ')} Counts as confirmed; change it if it is wrong.
+            {isAiChosen(entries) ? 'Chosen by AI' : 'Auto-selected'}: {rules.join(' ')} Counts as confirmed; change it if it is wrong.
           </p>
         )}
         {possible.map((p) => (
-          <div key={p.rowKey} className="flex flex-wrap items-center justify-between gap-2 rounded border border-warning/40 bg-warning/10 px-3 py-2 text-xs">
+          <div key={p.rowKey} className="flex flex-wrap items-center justify-between gap-2 rounded border border-border/50 px-3 py-2 text-xs">
             <p className="min-w-0">
-              <AlertCircle className="mr-1 inline h-3.5 w-3.5 text-warning" aria-hidden />
-              <span className="font-medium text-warning">Possible line:</span>{' '}
+              <span className="font-medium text-foreground/70">Possible line:</span>{' '}
               <span className="font-medium text-foreground">“{p.label}”</span>
               {p.value !== null && (
                 <span className="tabular-nums text-foreground/70">
@@ -200,6 +205,7 @@ export function KeyFigureCard({ clientId, comparison, meaning, entries, suggesti
             </Button>
           </div>
         ))}
+        <NotCountedLines lines={notCounted} />
         {status === 'suggested' && aiSuggested && (
           <p className="text-xs text-foreground/60">Suggested by Claude from the printed label and headings only. Check the figures before confirming.</p>
         )}

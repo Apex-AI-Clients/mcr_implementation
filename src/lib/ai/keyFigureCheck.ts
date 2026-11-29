@@ -31,8 +31,8 @@ const statementOf = (m: Meaning) => STATEMENT[m] ?? 'balance_sheet'
 const RULES = [
   '1. SIDE: an amount under assets that is positive is owed TO the business (Debit). Under liabilities or equity a positive amount is owed BY the business (Credit). A negative amount flips the side.',
   '2. ONE ACCOUNT PER PERSON: a name printed with two or more of its own account lines ("<name> - Drawings", "- Share of Profit", "- Capital Introduced", "- Funds Introduced", "- Loan", "- Current Account", "- Distributions") is one account. Add up that person\'s printed lines; the total\'s side (rule 1) says whether the person owes the business (Debit) or is owed by it (Credit). Never net one person against another.',
-  '3. RELATED ONLY: director loan figures count only accounts of [client], [director n], [beneficiary n] and [related company n], and lines labelled as a director, shareholder, unitholder, related party, associate, owner or beneficiary account. A loan naming a [person n] is not counted. Bank, vehicle or equipment finance, credit cards, super, tax and trade creditors are never loans.',
-  '4. NEVER COUNTED UNLESS STAFF CHOSE IT: a line naming nobody ("Loan", "Loans", "Loan 2019", "Loan - 2023", "Other Loan"), drawings naming nobody ("Owner A Drawings", "Drawings"), and a suspense account.',
+  '3. RELATED ONLY: director loan figures count only accounts of [client], [director n], [shareholder n], [beneficiary n] and [related company n], and lines labelled as a director, shareholder, unitholder, related party, associate, owner or beneficiary account. A loan naming a [person n] is not counted. Bank, vehicle or equipment finance, credit cards, super, tax and trade creditors are never loans.',
+  '4. NEVER COUNTED UNLESS STAFF CHOSE IT: a line naming nobody ("Loan", "Loans", "Loan 2019", "Loan - 2023", "Other Loan"), drawings naming nobody ("Drawings"), "Owner A" lines unless the business has one owner, and a suspense account.',
   '5. AS PRINTED: totals are the printed totals. Income tax payable keeps its printed sign (a negative amount stays negative).',
 ].join('\n')
 

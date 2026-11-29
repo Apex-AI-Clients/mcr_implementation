@@ -14,7 +14,10 @@ import type { ComparisonRow } from '@/lib/printed/compare'
  *      account lines ("Matthew Trow - Drawings", "- Share of Profit", "- Capital Introduced") is one
  *      account: netted within the person, never across people.
  *   3. NAMES, matched by name and not by the exact label: the client, the trust, the trustee or
- *      related company, the directors, the beneficiaries.
+ *      related company, the directors, the SHAREHOLDERS the balance sheet names ("Paid Up Share
+ *      Capital - <name>"), the beneficiaries: their loan lines count automatically, on the side their
+ *      section and sign say. A loan naming anyone else (an outside person or company) is never a
+ *      possible line: it is listed, neutrally, as not counted (the user, 29 Nov 2026).
  *   4. NEVER AUTOMATIC: lines naming nobody ("Loan", "Loans 2019", "Drawings", "Suspense") and loans
  *      naming someone else. At most a possible line, which staff decide. "Owner A" lines ("Owner A
  *      Drawings", "Owner A Funds Introduced") count as the client's own account only when the client
@@ -159,6 +162,16 @@ const OTHER_OWNER_LINE = /^owner\s+([b-z])\s+/i
 const SHARES_NAMED = /\b(share capital|shares?)\b[^-–]*[-–]\s*(.+)$/i
 /** "Profit Distribution - Jane Example", "Beneficiary - Jane Example". */
 const BENEFICIARY_NAMED = /\b(distributions?|beneficiar(y|ies)'?s?'?(\s+accounts?)?)\s*[-–:]\s*(.+)$/i
+
+/** The shareholders the balance sheet names ("Paid Up Share Capital - Tania Sultana"): related parties (rule 3). */
+export function shareholderNames(balanceSheetLabels: readonly string[]): string[] {
+  const names = new Map<string, string>()
+  for (const label of balanceSheetLabels) {
+    const s = SHARES_NAMED.exec(label.trim())
+    if (s && /[a-z]{2,}/i.test(s[2])) names.set(personKey(s[2]), s[2].trim())
+  }
+  return [...names.values()]
+}
 
 /**
  * The owners on record (rule 4's "sole owner"): the directors on file, and everyone the balance sheet
