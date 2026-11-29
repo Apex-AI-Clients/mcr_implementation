@@ -352,6 +352,48 @@ export type Database = {
         }
         Relationships: []
       }
+      key_figure_snapshots: {
+        Row: {
+          ai_check: Json | null
+          client_id: string
+          computed_at: string
+          engine_version: string
+          id: string
+          input_parts: Json
+          inputs_hash: string
+          invariants: Json | null
+          is_current: boolean
+          reason: string
+          result: Json
+        }
+        Insert: {
+          ai_check?: Json | null
+          client_id: string
+          computed_at?: string
+          engine_version: string
+          id?: string
+          input_parts?: Json
+          inputs_hash: string
+          invariants?: Json | null
+          is_current?: boolean
+          reason: string
+          result: Json
+        }
+        Update: {
+          ai_check?: Json | null
+          client_id?: string
+          computed_at?: string
+          engine_version?: string
+          id?: string
+          input_parts?: Json
+          inputs_hash?: string
+          invariants?: Json | null
+          is_current?: boolean
+          reason?: string
+          result?: Json
+        }
+        Relationships: []
+      }
       key_figure_decisions: {
         Row: {
           ai_reason: string | null
