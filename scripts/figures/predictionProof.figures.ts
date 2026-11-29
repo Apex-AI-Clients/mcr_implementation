@@ -83,6 +83,14 @@ vi.mock('@/lib/analysis/config', async (importOriginal) => {
   }
 })
 
+// ONE DATE for "days since last payment" in a pair of runs (the user, 29 Nov 2026): PROOF_AS_OF=YYYY-MM-DD,
+// else the compared run's date, else today (Sydney). Recorded in the run, so a diff shows only code or data.
+const pinned = vi.hoisted(() => ({ asOf: null as string | null }))
+vi.mock('@/lib/dpn/view', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/dpn/view')>()
+  return { ...actual, sydneyToday: (now?: Date) => pinned.asOf ?? actual.sydneyToday(now) }
+})
+
 vi.mock('@/lib/supabase/server', () => ({
   getSupabaseServerClient: () => readOnlyClient,
   getSupabaseAuthClient: async () => ({
@@ -236,7 +244,16 @@ it('re-runs every client lodgement analysis and prediction, read-only', async ()
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY
   if (!url || !key) throw new Error('NEXT_PUBLIC_SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY must be set in .env')
+  const runStarted = new Date().toISOString()
   const label = process.env.PROOF_LABEL?.trim()
+  {
+    const { sydneyToday } = await import('@/lib/dpn/view')
+    const compareLabel = process.env.PROOF_COMPARE?.trim()
+    const compareFile = compareLabel ? path.join('verified-figures', `proof-${compareLabel}.json`) : null
+    const compared = compareFile && existsSync(compareFile) ? (JSON.parse(readFileSync(compareFile, 'utf8')) as { asOf?: string }).asOf : undefined
+    pinned.asOf = process.env.PROOF_AS_OF?.trim() || compared || sydneyToday()
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(pinned.asOf)) throw new Error(`PROOF_AS_OF must be YYYY-MM-DD, not ${pinned.asOf}`)
+  }
   if (!label) throw new Error('Set PROOF_LABEL (e.g. before / after)')
   const raw = createClient(url, key, { auth: { autoRefreshToken: false, persistSession: false } })
   lodgementColumns.missing0048 = Boolean((await raw.from('lodgement_analyses').select('unparsed_date_rows').limit(1)).error)
@@ -325,6 +342,10 @@ it('re-runs every client lodgement analysis and prediction, read-only', async ()
       const json = (await res.json()) as Record<string, unknown>
       // The time it ran is the only thing expected to differ.
       delete json.computedAt
+      // A director-loan answer that differs from the figures is recorded with the time of this call
+      // (inputPrecedence.ts): the run's own clock, never the code's or the data's.
+      const override = json.directorLoanOverride as { setAt?: string } | null | undefined
+      if (override?.setAt && override.setAt >= runStarted) override.setAt = '(this run)'
       // PROOF_DUMP=yes: each response as returned, under verified-figures/scratch-cvl/ (gitignored), to diff two runs.
       if (process.env.PROOF_DUMP === 'yes') {
         mkdirSync(path.join('verified-figures', 'scratch-cvl', `dump-${label}`), { recursive: true })
@@ -350,7 +371,7 @@ it('re-runs every client lodgement analysis and prediction, read-only', async ()
   }
 
   const file = path.join('verified-figures', `proof-${label}.json`)
-  writeFileSync(file, JSON.stringify({ takenAt: new Date().toISOString(), results }, null, 2) + '\n')
+  writeFileSync(file, JSON.stringify({ takenAt: new Date().toISOString(), asOf: pinned.asOf, results }, null, 2) + '\n')
   const values = Object.values(results)
   const statuses = values.reduce<Record<string, number>>((m, v) => {
     const k = v.prediction.status === 200 ? '200' : `${v.prediction.status} ${v.prediction.error}`
@@ -362,7 +383,7 @@ it('re-runs every client lodgement analysis and prediction, read-only', async ()
     m[k] = (m[k] ?? 0) + 1
     return m
   }, {})
-  out(`proof "${label}" (code ${tree}): ${values.length} clients; lodgement analysed ${values.filter((v) => v.lodgement.status === 'analysed').length}; predictions ${JSON.stringify(statuses)}; with the gate opened ${JSON.stringify(ungated)}; writes blocked: ${blocked.count}`)
+  out(`proof "${label}" (code ${tree}, counted to ${pinned.asOf}): ${values.length} clients; lodgement analysed ${values.filter((v) => v.lodgement.status === 'analysed').length}; predictions ${JSON.stringify(statuses)}; with the gate opened ${JSON.stringify(ungated)}; writes blocked: ${blocked.count}`)
 
   const against = process.env.PROOF_COMPARE?.trim()
   if (!against) return
