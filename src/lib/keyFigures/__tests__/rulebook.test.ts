@@ -53,7 +53,7 @@ describe('rule 4: never automatic', () => {
   })
 })
 
-describe('"Owner A" lines: the client's own account only with a sole owner on record', () => {
+describe('"Owner A" lines: the client’s own account only with a sole owner on record', () => {
   it('counts the owners on record: directors, named shareholders, own-account lines, beneficiaries, a second owner account', () => {
     expect(ownersOnRecord(['Pat Example'], ['Owner A Drawings', 'Cash at Bank'])).toEqual(['Pat Example'])
     expect(ownersOnRecord([], ['Paid up Share Capital - Pat Example', 'Paid Up Share Capital - Sam Other'])).toEqual(['Pat Example', 'Sam Other'])
