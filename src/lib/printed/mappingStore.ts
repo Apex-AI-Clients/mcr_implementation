@@ -352,7 +352,7 @@ export async function readerReleasedAt(supabase: ServerClient): Promise<string |
  * several non-current sections; a director's super payable is not a loan account; older loan choices
  * naming someone who is not the client or a director are offered, not counted.
  */
-export const RULES_VERSION = 'key-figure-rules-2026-11-29.3'
+export const RULES_VERSION = 'key-figure-rules-2026-11-29.4'
 export const RULES_CHANGED: ReadonlySet<Meaning> = new Set<Meaning>(['total_current_assets', 'total_non_current_assets', 'loan_receivable', 'loan_payable'])
 
 export async function rulesReleasedAt(supabase: ServerClient): Promise<string | null> {

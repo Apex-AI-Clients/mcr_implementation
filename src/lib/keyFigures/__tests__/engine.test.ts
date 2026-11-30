@@ -46,9 +46,12 @@ describe('a trust with a beneficiary account, an unnamed loan and owner drawings
   it('counts the person\'s own account only; the unnamed "Loan" and the drawings are possible lines', () => {
     expect(kf.figures.loan_receivable?.cells.FY2025).toMatchObject({ value: 630_000, status: 'chosen' })
     expect(kf.figures.loan_receivable?.cells.FY2026).toMatchObject({ value: 730_000, status: 'chosen' })
-    expect(kf.figures.loan_receivable?.possible.map((p) => p.label).sort()).toEqual(['Loan', 'Owner A Drawings'])
+    // The unnamed "Loan" is for the AI; "Owner A" with several owners is listed as not counted, never sent (29 Nov 2026).
+    expect(kf.figures.loan_receivable?.possible.map((p) => p.label)).toEqual(['Loan'])
+    const ownerA = kf.figures.loan_receivable?.notCounted.find((p) => p.label === 'Owner A Drawings')
+    expect(ownerA?.why).toContain('Not counted: several owners on record, so it’s unclear whose account it is.')
     // The hint says where it is really printed (Current Liabilities), never "under Equity".
-    expect(kf.figures.loan_receivable?.possible.find((p) => p.label === 'Owner A Drawings')?.why).toContain('Printed as a negative amount under Current Liabilities')
+    expect(ownerA?.why).toContain('Printed as a negative amount under Current Liabilities')
   })
 
   it('the prediction uses the same Debit; nothing is offered beside it (unclear lines are the AI\'s, 29 Nov 2026)', () => {

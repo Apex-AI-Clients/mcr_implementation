@@ -487,9 +487,12 @@ export function suggestMappingWithRules(comparison: PrintedComparison, names: Re
   const ownerLines = bs.filter(
     (r) => r.style === 'line' && printedAnywhere(r) && !keys_taken(r.key) && (unnamedDrawings(r) || ownerA(r) || ((isLiability(r) || isAsset(r)) && unnamedLoan(r))),
   )
+  // "Owner A" lines without a sole owner: listed as not counted (outside), never offered or sent to the AI.
   const offeredOn = (side: 'debit' | 'credit') =>
-    ownerLines.filter((r) => sideOf(r, latest(r)) === side).map((r) => ({ rowKey: r.key, why: `${neverAutomatic(r.label, false, owners) ?? ''} ${sideHint(r, latest(r))}`.trim() }))
-  const offered: Partial<Record<Meaning, { rowKey: string; why: string }[]>> = {
+    ownerLines
+      .filter((r) => sideOf(r, latest(r)) === side)
+      .map((r) => ({ rowKey: r.key, why: `${neverAutomatic(r.label, false, owners) ?? ''} ${sideHint(r, latest(r))}`.trim(), ...(ownerA(r) ? { outside: true as const } : {}) }))
+  const offered: Partial<Record<Meaning, { rowKey: string; why: string; outside?: true }[]>> = {
     total_current_assets: sections.current.filter((l) => l.possible).map((l) => ({ rowKey: l.rowKey, why: l.rule })),
     total_non_current_assets: sections.nonCurrent.filter((l) => l.possible).map((l) => ({ rowKey: l.rowKey, why: l.rule })),
     loan_receivable: [...personOffered, ...offeredOn('debit')],

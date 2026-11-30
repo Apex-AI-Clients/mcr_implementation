@@ -405,6 +405,10 @@ export function predictionFinancials(
           : `No director loan line is counted on the ${balanceSheetLabel(column)}: nil.`,
     }
   }
+  // A nil Debit always says why (confirmed as not printed, or nothing counted).
+  if (column && loanReceivable && loanReceivable.lines.length === 0 && loanReceivable.amount === 0 && !loanReceivable.note) {
+    loanReceivable = { ...loanReceivable, note: `No director loan line is counted on the ${balanceSheetLabel(column)}: nil.` }
+  }
   // Kept for the page's shape: no line is ever offered beside the figure any more.
   const possibleLoanLines = { lines: [] as PossibleLoanLine[], confirmedRowKeys: mapping.filter((e) => e.meaning === 'loan_receivable' && !e.nonePrinted).map((e) => e.rowKey) }
   if (!column) {

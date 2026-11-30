@@ -104,11 +104,11 @@ describe('Xero balance sheet headline figures', () => {
     )
   })
 
-  it('drawings naming nobody are left to the AI; a stranger\'s own account lines are listed as not counted', () => {
+  it('"Owner A" with several owners, and a stranger\'s own account lines, are listed as not counted (never sent to the AI)', () => {
     const { auto, comparison } = rows()
     const loan = auto.possible.loan_receivable ?? []
-    expect(loan.filter((p) => !p.notCounted).map((p) => p.label)).toEqual(['Owner A Drawings'])
-    expect(loan.filter((p) => p.notCounted).map((p) => p.label).sort()).toEqual(['Pat Stranger - Capital Introduced', 'Pat Stranger - Drawings'])
+    expect(loan.filter((p) => !p.notCounted)).toEqual([])
+    expect(loan.filter((p) => p.notCounted).map((p) => p.label).sort()).toEqual(['Owner A Drawings', 'Pat Stranger - Capital Introduced', 'Pat Stranger - Drawings'])
     // The Debit already has a value from chosen lines: the possible lines are offered beside it, never a
     // blocker (the user, 28 Nov 2026).
     const f = predictionFinancials(comparison, auto.entries, names)
