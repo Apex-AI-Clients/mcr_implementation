@@ -5,16 +5,16 @@ import type { LoanYear, MappedLine, NotIdentified, PredictionFinancials } from '
  * account lines staff confirmed on the latest balance sheet (printed/mapping.ts).
  * Pure; shared by the prediction page and the predict route.
  *
- *   gross  the lines owed TO the company only (the default)
- *   net    those less the lines owed BY the company (never below $0)
+ *   gross  the lines owed TO the company only
+ *   net    those less the lines owed BY the company (never below $0): the default
  *
- * Which one the historical cases were recorded on is for Gabby to confirm:
- * ONE setting, here. The other figures are shown beside the input as
- * information either way.
+ * Net is the decision (Gabby, call of 29 Nov 2026: "debit less the credit"):
+ * the "Director loan account (Debit)" key figure less the "Loan account
+ * director (Credit)" one. ONE setting, here.
  */
 export type DirectorLoanBasis = 'gross' | 'net'
 
-export const DIRECTOR_LOAN_BASIS: DirectorLoanBasis = 'gross'
+export const DIRECTOR_LOAN_BASIS: DirectorLoanBasis = 'net'
 
 export interface DirectorLoanInput {
   /** Not identified: the input shows why, and Predict asks for the line. Never a silent $0. */
@@ -33,7 +33,7 @@ export interface DirectorLoanInput {
   /** "FY2027 balance sheet" or "current period at 15 Oct 2026". */
   source: string | null
   asOf: string | null
-  /** "“Owner … Funds Introduced” $40,667.15 owed by the company; net $89,500.72 owed to the company". */
+  /** "Debit $743,526.15 less credit $308,680.13 = $434,846.02". */
   info: string | null
   /** Why it is $0 when no line says so ("Not printed on the FY2026 balance sheet; printed in the FY2025 balance sheet as $100."). */
   note?: string | null
@@ -51,7 +51,7 @@ export function directorLoanInput(f: PredictionFinancials, basis: DirectorLoanBa
   const payableLines = f.loanPayable?.lines ?? []
   const info =
     f.loanReceivable && (payable > 0 || payableLines.length > 0)
-      ? `${payableLines.map((l) => `“${l.label}”`).join(' + ') || 'Loans'} ${cents(payable)} owed by the company; net ${cents(net)} owed ${net >= 0 ? 'to' : 'by'} the company`
+      ? `Debit ${cents(receivable)} less credit ${cents(payable)} = ${net < 0 ? '-' : ''}${cents(net)}${net < 0 ? ', used as $0' : ''}`
       : null
   return {
     notIdentified: f.notIdentified.loanReceivable ?? null,
@@ -79,8 +79,8 @@ export interface DirectorLoanYear {
 }
 
 /**
- * Each year's figure by the same rule as the input (gross: owed to the
- * company; net: that less what the company owes, never below $0). Context
+ * Each year's figure by the same rule as the input (gross: Debit; net: Debit
+ * less Credit, never below $0). Context
  * only: the prediction uses the latest.
  */
 export function directorLoanYears(years: LoanYear[], basis: DirectorLoanBasis = DIRECTOR_LOAN_BASIS): DirectorLoanYear[] {

@@ -69,14 +69,26 @@ export function checkInvariants(kf: KeyFigures, comparison?: PrintedComparison):
   const failures: InvariantFailure[] = []
   const checked: InvariantReport['checked'] = { prediction_debit: 0, views_match: 0, asset_totals: 0, person_accounts: 0 }
 
-  // 1. The prediction's director loan receivable is the comparison's latest Debit (a side with no line is $0 there).
+  // 1. The prediction's director loan receivable is the comparison's latest Debit, less the Credit when the basis is net
+  // (never below $0; a side with no line is $0 there).
   const latest = kf.detail.financials.balanceSheet?.column.key ?? null
   const predicted = kf.prediction.directorLoanReceivable.value
   const page = latest ? kf.figures.loan_receivable?.cells[latest] : undefined
-  if (latest && predicted !== null && page && page.status !== 'being_prepared') {
+  const credit = latest ? kf.figures.loan_payable?.cells[latest] : undefined
+  const net = kf.detail.directorLoan.basis === 'net'
+  if (latest && predicted !== null && page && page.status !== 'being_prepared' && !(net && credit?.status === 'being_prepared')) {
     checked.prediction_debit++
-    if (cents(predicted) !== cents(page.value ?? 0)) {
-      failures.push({ check: 'prediction_debit', period: latest, figures: ['prediction', 'loan_receivable'], detail: `prediction ${predicted} ≠ comparison Debit ${page.value ?? '—'} (${latest})` })
+    const debit = page.value ?? 0
+    const expected = net ? Math.max(0, Math.round((debit - (credit?.value ?? 0)) * 100) / 100) : debit
+    if (cents(predicted) !== cents(expected)) {
+      failures.push({
+        check: 'prediction_debit',
+        period: latest,
+        figures: net ? ['prediction', 'loan_receivable', 'loan_payable'] : ['prediction', 'loan_receivable'],
+        detail: net
+          ? `prediction ${predicted} ≠ comparison Debit ${page.value ?? '—'} less Credit ${credit?.value ?? '—'} = ${expected} (${latest})`
+          : `prediction ${predicted} ≠ comparison Debit ${page.value ?? '—'} (${latest})`,
+      })
     }
   }
 

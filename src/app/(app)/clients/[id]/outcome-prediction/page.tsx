@@ -20,6 +20,7 @@ import { ATO_ACCOUNT_CREDITOR_ROWS, atoAccountCreditorRows } from '@/lib/sbr/cre
 import { badgeText } from '@/lib/ica/view'
 import { loadDpnNoticeFigures } from '@/lib/dpn/loadNoticeFigures'
 import { sydneyToday } from '@/lib/dpn/view'
+import { finaliseState, isPredictionFinalised } from '@/lib/sbr/finalise'
 
 
 export const dynamic = 'force-dynamic'
@@ -81,7 +82,7 @@ export default async function OutcomePredictionPage({ params }: Props) {
   // reads them and works nothing out itself. The same result the predict route reads.
   const keyFigures = (await keyFiguresFor(supabase, id, await loadKeyFigureInputs(supabase, id, { loaded: printed }))).result
   const financials = keyFigures.detail.financials
-  // The loan account figures the predict route uses (sbr/directorLoan.ts): gross by default.
+  // The loan account figures the predict route uses (sbr/directorLoan.ts): Debit less Credit (net), never below $0.
   const loanInput = keyFigures.detail.directorLoan
   const bsColumn = financials.balanceSheet?.column ?? null
 
@@ -155,7 +156,8 @@ export default async function OutcomePredictionPage({ params }: Props) {
     atoDebtNotIdentified: debt.source === 'ica' ? null : (financials.notIdentified.atoDebt?.message ?? null),
     // Where the page starts: fresh evidence over a stale saved value, with a note.
     atoDebtNote: ato.note,
-    dpnNote: dpnNote(savedRow && typeof savedFeatures.dpn === 'boolean' ? savedFeatures.dpn : null, readiness.dpn),
+    // DPN is Yes only when notices are uploaded (readiness.ts), otherwise No.
+    dpnNote: dpnNote(savedRow && typeof savedFeatures.dpn === 'boolean' ? savedFeatures.dpn : null, readiness.dpn === true),
     // The proof each input comes from (shown beside the inputs).
     proofs: {
       atoAccount:
@@ -182,7 +184,7 @@ export default async function OutcomePredictionPage({ params }: Props) {
   const changed = savedRow
     ? inputsChanged(savedFeatures, savedCreditors?.atoDebt, {
         directorLoanReceivableAmount: directorLoanValue,
-        dpn: readiness.dpn,
+        dpn: readiness.dpn === true,
         cumulativeDaysLate: late?.cumulativeDaysLate ?? null,
         numberOfLateLodgements: late?.numberOfLateLodgements ?? null,
         daysSinceLastPayment: initialAuto.daysSinceLastPayment,
@@ -199,11 +201,13 @@ export default async function OutcomePredictionPage({ params }: Props) {
         readiness={{
           canPredict: readiness.canPredict,
           waitingFor: readiness.waitingFor,
-          dpn: readiness.dpn,
+          dpn: readiness.dpn === true,
+          dpnNotices: readiness.dpnNotices,
           dpnDetail: dpnItem?.detail ?? '',
         }}
+        initialFinalisation={cached.data ? finaliseState(cached.data) : null}
         initialAuto={{ ...initialAuto, atoAccountRows }}
-        initialPrediction={cached.data ? { ...serialiseCachedPrediction(cached.data, changedAt, lodgement.data?.analysed_at ?? null), inputsChanged: changed } : null}
+        initialPrediction={cached.data ? { ...serialiseCachedPrediction(cached.data, changedAt, lodgement.data?.analysed_at ?? null), inputsChanged: isPredictionFinalised(cached.data) ? [] : changed } : null}
       />
     </div>
   )
@@ -218,6 +222,7 @@ interface CachedRow {
   training_set_size: number
   computed_at: string
   practitioner_fee_rate?: number | null
+  total_creditor_amount?: number | null
   /** Why it must not be used (0050), e.g. computed on unreadable ATO dates. */
   stale_reason?: string | null
 }
@@ -232,6 +237,7 @@ function serialiseCachedPrediction(row: CachedRow, changedAt: string | null, lod
     trainingSetSize: row.training_set_size,
     computedAt: row.computed_at,
     practitionerFeeRate: Number(row.practitioner_fee_rate ?? DEFAULT_PRACTITIONER_FEE_RATE),
+    totalCreditorAmount: row.total_creditor_amount != null ? Number(row.total_creditor_amount) : null,
     stale: isPredictionStale(row.computed_at, changedAt),
     staleReason: applicableStaleReason(row.stale_reason, row.computed_at, lodgementAnalysedAt),
   }

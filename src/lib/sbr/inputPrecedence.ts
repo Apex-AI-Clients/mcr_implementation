@@ -96,7 +96,7 @@ export function dpnNote(saved: boolean | null, fromFile: boolean | null): string
   if (saved === null || fromFile === null || saved === fromFile) return null
   return fromFile
     ? 'Yes: a notice is on file (last prediction said No).'
-    : 'No: "none issued" is ticked on the client page (last prediction said Yes).'
+    : 'No: no notice is on file (last prediction said Yes).'
 }
 
 // ─── A saved prediction whose inputs no longer match ──────────────────────────

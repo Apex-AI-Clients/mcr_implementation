@@ -122,13 +122,13 @@ describe('POST predict-outcome — the director loan input', () => {
     FINANCIALS.notIdentified = {}
   })
 
-  it('uses the lines owed to the company, gross, and returns the payable and net beside it', async () => {
+  it('uses the Debit less the Credit (net), and returns both beside it', async () => {
     const res = await PREDICT(post({ ...BASE, directorLoanAtAppointment: true }), PARAMS)
     expect(res.status).toBe(200)
     const body = await res.json()
-    expect(vi.mocked(predictSbrOutcome).mock.calls[0][0]).toMatchObject({ directorLoanReceivableAmount: 120_000, directorLoanAtAppointment: true })
-    expect(body.directorLoan).toMatchObject({ basis: 'gross', amount: 120_000, receivable: 120_000, payable: 40_000, net: 80_000 })
-    expect(body.directorLoan.info).toBe('“Owner Funds Introduced” $40,000.00 owed by the company; net $80,000.00 owed to the company')
+    expect(vi.mocked(predictSbrOutcome).mock.calls[0][0]).toMatchObject({ directorLoanReceivableAmount: 80_000, directorLoanAtAppointment: true })
+    expect(body.directorLoan).toMatchObject({ basis: 'net', amount: 80_000, receivable: 120_000, payable: 40_000, net: 80_000 })
+    expect(body.directorLoan.info).toBe('Debit $120,000.00 less credit $40,000.00 = $80,000.00')
     expect(body).not.toHaveProperty('directorLoanOverride')
     expect((upsert.mock.calls[0][0] as { input_overrides: unknown }).input_overrides).toBeNull()
   })
@@ -136,7 +136,7 @@ describe('POST predict-outcome — the director loan input', () => {
   it('uses the value from the amount even when the request sends the opposite, and saves no override', async () => {
     const res = await PREDICT(post({ ...BASE, directorLoanAtAppointment: false, directorLoanOverrideReason: 'old page' }), PARAMS)
     expect(res.status).toBe(200)
-    expect(vi.mocked(predictSbrOutcome).mock.calls[0][0]).toMatchObject({ directorLoanReceivableAmount: 120_000, directorLoanAtAppointment: true })
+    expect(vi.mocked(predictSbrOutcome).mock.calls[0][0]).toMatchObject({ directorLoanReceivableAmount: 80_000, directorLoanAtAppointment: true })
     const saved = upsert.mock.calls[0][0] as { input_features: Record<string, unknown>; input_overrides: unknown }
     expect(saved.input_features.directorLoanAtAppointment).toBe(true)
     expect(saved.input_overrides).toBeNull()
