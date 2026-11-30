@@ -1,18 +1,25 @@
 'use client'
 
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
+import { useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { AlertCircle, Check, Download, FileText, Minus, Plus, X } from 'lucide-react'
 import { cn } from '@/lib/utils'
-import type { AmountSource, PrintedItem } from '@/lib/sources'
+import type { AmountSource, PrintedCandidate, PrintedItem } from '@/lib/sources'
 import { locateLine, type Box } from '@/lib/pdf/locateLine'
 import type { ViewerPage, ViewerPdf } from '@/lib/pdf/viewerPdf'
+import { Button } from './Button'
+import { Dropdown } from './Dropdown'
+import { SourceEditorContext, type EditOutcome } from './SourceEditor'
 
 /**
  * The source viewer: a wide pop-up opened from an amount's ⓘ. Left, how the
  * amount is read (where it is printed, the figure, the lines that make it up,
  * the check, the rule); right, the PDF with the selected line marked. A source
  * without a PDF shows the left column only. The PDF code loads only here.
+ *
+ * A key figure (source.edit, on a page that provides a SourceEditor) is also fixed here: remove one of
+ * its printed lines, add a line from the PDF or a possible line, switch to another statement PDF.
+ * Every other amount stays read-only.
  */
 
 const FOCUSABLE = 'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])'
@@ -30,6 +37,19 @@ export const viewHref = (documentId: string, page: number | null) => `/api/admin
 
 interface Item extends PrintedItem {
   id: string
+  /** The comparison row this line is (a key figure's viewer only). */
+  rowKey?: string | null
+}
+
+/** Ids that survive a line being removed: the document, page and printed line (the nth when it repeats). */
+function withIds(list: PrintedItem[], prefix: string): Item[] {
+  const seen = new Map<string, number>()
+  return list.map((p) => {
+    const base = `${prefix}:${p.source ? `${p.source.documentId}:${p.source.page}:${p.source.text}` : p.label}`
+    const n = seen.get(base) ?? 0
+    seen.set(base, n + 1)
+    return { ...p, id: n ? `${base}#${n}` : base }
+  })
 }
 
 interface SourceViewerProps {
@@ -78,20 +98,45 @@ export function SourceViewer(props: SourceViewerProps) {
   return createPortal(<ViewerDialog {...props} shown={shown && open} />, document.body)
 }
 
-function ViewerDialog({ source, label, onClose, shown, renderCopy, renderLink }: SourceViewerProps & { shown: boolean }) {
+function ViewerDialog({ source: shownSource, label: shownLabel, onClose, shown, renderCopy, renderLink }: SourceViewerProps & { shown: boolean }) {
   const panel = useRef<HTMLDivElement>(null)
   const titleId = useId()
-  const hasPdf = source.link?.kind === 'pdf'
-  const linkDoc = source.link?.kind === 'pdf' ? source.link : null
+  const editor = useContext(SourceEditorContext)
+  // After a change: the figure as the server worked it out, shown before the page reloads.
+  const [live, setLive] = useState<EditOutcome | null>(null)
+  const source = live?.source ?? shownSource
+  const label = live?.amount ?? shownLabel
+  // An editable figure keeps its PDF after its last line is removed, so the right line can be added from it.
+  const shownPdf = source.link?.kind === 'pdf' ? source.link : null
+  const lastPdf = useRef(shownPdf)
+  if (shownPdf) lastPdf.current = shownPdf
+  const linkDoc = shownPdf ?? (source.edit ? lastPdf.current : null)
+  const hasPdf = !!linkDoc
+  const editMeaning = source.edit?.meaning
+  const editColumn = source.edit?.column
+  const edit = useMemo(() => (editMeaning && editColumn ? { meaning: editMeaning, column: editColumn } : null), [editMeaning, editColumn])
+  const editState = useMemo(() => (editor && edit ? (live?.state ?? editor.state(edit)) : null), [editor, edit, live])
 
-  const figures: Item[] = useMemo(() => (source.printed ?? []).map((p, i) => ({ ...p, id: `figure-${i}` })), [source.printed])
-  const parts: Item[] = useMemo(() => (source.parts ?? []).map((p, i) => ({ ...p, id: `part-${i}` })), [source.parts])
+  const figures: Item[] = useMemo(() => {
+    const list = withIds(source.printed ?? [], 'figure')
+    return editor && editState ? list.map((f) => ({ ...f, rowKey: f.source ? editor.rowKeyOf(f.source) : null })) : list
+  }, [source.printed, editor, editState])
+  const parts: Item[] = useMemo(() => withIds(source.parts ?? [], 'part'), [source.parts])
   const items = useMemo(() => [...figures, ...parts], [figures, parts])
   const [selectedId, setSelectedId] = useState<string | null>(figures[0]?.id ?? null)
-  const selected = items.find((i) => i.id === selectedId) ?? null
+  const selected = items.find((i) => i.id === selectedId) ?? figures[0] ?? null
+  // A statement picked in the PDF's own list; until then the PDF follows the selected line.
+  const [pickedDoc, setPickedDoc] = useState<string | null>(null)
 
-  const documentId = selected?.source?.documentId ?? linkDoc?.documentId ?? null
-  const filename = selected?.source?.filename ?? figures.find((f) => f.source)?.source?.filename ?? null
+  const selectionDoc = selected?.source?.documentId ?? linkDoc?.documentId ?? null
+  const documentId = pickedDoc ?? selectionDoc
+  const documents = useMemo(() => {
+    const all = editor && edit ? editor.documents() : []
+    const current = selected?.source ?? null
+    return current && !all.some((d) => d.id === current.documentId) ? [{ id: current.documentId, filename: current.filename }, ...all] : all
+  }, [editor, edit, selected])
+  const filename = documents.find((d) => d.id === documentId)?.filename ?? selected?.source?.filename ?? figures.find((f) => f.source)?.source?.filename ?? null
+  const startPage = documentId === selectionDoc ? (selected?.source?.page ?? linkDoc?.page ?? 1) : 1
 
   // One load per document while open.
   const loads = useRef(new Map<string, Promise<ViewerPdf>>())
@@ -120,6 +165,51 @@ function ViewerDialog({ source, label, onClose, shown, renderCopy, renderLink }:
     }
   }, [])
   const [pageCount, setPageCount] = useState<number | null>(null)
+
+  // Fixing the figure: one change at a time, each confirmed first, each answered with the new figure.
+  const [busy, setBusy] = useState<string | null>(null)
+  const [problem, setProblem] = useState<string | null>(null)
+  const [announce, setAnnounce] = useState('')
+  async function run(key: string, job: () => Promise<EditOutcome>, done: string) {
+    setBusy(key)
+    setProblem(null)
+    setAnnounce('')
+    try {
+      setLive(await job())
+      setAnnounce(done)
+    } catch (err) {
+      setProblem(err instanceof Error ? err.message : 'Could not save the change')
+    } finally {
+      setBusy(null)
+    }
+  }
+  const figureName = editState?.figure ?? ''
+  function remove(rowKey: string, name: string) {
+    if (!editor || !edit || !editState || busy) return
+    // Removes straight away, the last line too (the figure is then "not printed"), no confirm (the owner, 30 Nov 2026); "+ Add" in the PDF puts it back.
+    void run(`remove:${rowKey}`, () => editor.remove(edit, rowKey), `Removed “${name}” from ${figureName}.`)
+  }
+  function add(rowKey: string, name: string) {
+    if (!editor || !edit || !editState || busy) return
+    // Adds straight away, no confirm (the owner, 30 Nov 2026); "−" takes it out again.
+    const done = editState.multiple ? `Added “${name}” to ${figureName}.` : `Used “${name}” as ${figureName}.`
+    void run(`add:${rowKey}`, () => editor.add(edit, rowKey), done)
+  }
+  function use(rowKey: string, name: string) {
+    if (!editor || !edit || busy) return
+    void run(`use:${rowKey}`, () => editor.add(edit, rowKey), `Added “${name}” to ${figureName}.`)
+  }
+  function notLoan(rowKey: string, name: string) {
+    if (!editor || !edit || busy) return
+    void run(`dismiss:${rowKey}`, () => editor.dismiss(edit, rowKey), `“${name}” is not a loan account.`)
+  }
+  function select(id: string) {
+    setSelectedId(id)
+    setPickedDoc(null)
+  }
+  const included = useMemo(() => new Set((editState?.lines ?? []).map((l) => l.rowKey)), [editState])
+  const candidates = useMemo(() => (editor && edit ? editor.candidates(edit) : []), [editor, edit])
+  const tools: RowTools | null = editState ? { figure: figureName, multiple: editState.multiple, candidates, included, busy, onAdd: add, onRemove: remove } : null
 
   // Focus in on open; lock the page behind.
   useEffect(() => {
@@ -187,7 +277,7 @@ function ViewerDialog({ source, label, onClose, shown, renderCopy, renderLink }:
         className={cn(
           'relative flex flex-col overflow-hidden bg-card text-left text-foreground shadow-2xl focus:outline-none',
           'h-[100dvh] w-screen sm:h-auto sm:rounded-[14px]',
-          hasPdf ? 'sm:h-[840px] sm:max-h-[90vh] sm:w-[1360px] sm:max-w-[95vw]' : 'sm:max-h-[90vh] sm:w-[560px] sm:max-w-[95vw]',
+          hasPdf ? 'sm:h-[840px] sm:max-h-[90vh] sm:w-[1600px] sm:max-w-[95vw]' : 'sm:max-h-[90vh] sm:w-[560px] sm:max-w-[95vw]',
           'transition-[opacity,transform] duration-200 motion-reduce:transition-none',
           shown ? 'scale-100 opacity-100 ease-out' : 'scale-[0.97] opacity-0 ease-in',
         )}
@@ -223,7 +313,7 @@ function ViewerDialog({ source, label, onClose, shown, renderCopy, renderLink }:
           </button>
         </header>
 
-        <div className={cn('min-h-0 flex-1', hasPdf ? 'grid grid-rows-[minmax(0,40%)_minmax(0,1fr)] md:grid-cols-[400px_minmax(0,1fr)] md:grid-rows-1' : 'overflow-y-auto')}>
+        <div className={cn('min-h-0 flex-1', hasPdf ? 'grid grid-rows-[minmax(0,40%)_minmax(0,1fr)] md:grid-cols-[440px_minmax(0,1fr)] md:grid-rows-1' : 'overflow-y-auto')}>
           <div className={cn('flex flex-col gap-6 overflow-y-auto p-6', hasPdf && 'border-b border-border md:border-b-0 md:border-r')}>
             {at && (
               <Section title="Where it's printed">
@@ -240,10 +330,73 @@ function ViewerDialog({ source, label, onClose, shown, renderCopy, renderLink }:
             )}
 
             {figures.length > 0 && (
-              <Section title={figures.length > 1 ? 'The printed lines' : 'The figure'}>
+              <Section title={figures.length > 1 || editState ? 'The printed lines' : 'The figure'}>
                 <div className="flex flex-col gap-1.5">
-                  {figures.map((f) => (
-                    <Pick key={f.id} item={f} strong selectable={hasPdf} selected={f.id === selectedId} onSelect={() => setSelectedId(f.id)} subtitle={`${f.kind ?? 'Printed line'}${f.source ? ` · page ${f.source.page}` : ''}`} />
+                  {figures.map((f, i) => (
+                    <div key={f.id} className="flex flex-col gap-1.5">
+                      {f.group && f.group !== figures[i - 1]?.group && <p className={cn('text-xs font-medium text-foreground/80', i > 0 && 'pt-1.5')}>{f.group}</p>}
+                      <div className="flex items-stretch gap-1.5">
+                        <div className="min-w-0 flex-1">
+                          <Pick item={f} strong selectable={hasPdf} selected={f.id === selected?.id} onSelect={() => select(f.id)} subtitle={`${f.kind ?? 'Printed line'}${f.source ? ` · page ${f.source.page}` : ''}`} />
+                        </div>
+                        {editState && f.rowKey && included.has(f.rowKey) && (
+                          <button
+                            type="button"
+                            aria-label={`Remove ${f.label} from ${figureName}`}
+                            title={`Remove from ${figureName}`}
+                            disabled={busy !== null}
+                            onClick={() => remove(f.rowKey!, f.label)}
+                            className="inline-flex min-h-11 w-11 flex-none items-center justify-center rounded-lg border border-border bg-card text-foreground/70 transition-colors hover:border-destructive/60 hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-40"
+                          >
+                            <Minus className="h-4 w-4" aria-hidden="true" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </Section>
+            )}
+
+            {editState && (
+              <>
+                <p aria-live="polite" className="sr-only">
+                  {announce}
+                </p>
+                {problem && (
+                  <p role="alert" className="-mt-3 rounded-lg border border-warning/50 bg-warning/10 px-3 py-2 text-xs text-foreground">
+                    {problem}
+                  </p>
+                )}
+              </>
+            )}
+
+            {editState && editState.possible.length > 0 && (
+              <Section title="Possible lines">
+                <div className="flex flex-col gap-1.5" data-testid="possible-lines">
+                  {editState.possible.map((p) => (
+                    <div key={p.rowKey} className="flex flex-col gap-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2.5 text-[13px]">
+                      <p className="flex items-baseline justify-between gap-3">
+                        <span className="min-w-0 font-medium">“{p.label}”</span>
+                        {p.amount !== null && (
+                          <span className="flex-none tabular-nums text-foreground/80">
+                            {printedText(p.amount)}
+                            {p.column ? ` (${p.column})` : ''}
+                          </span>
+                        )}
+                      </p>
+                      <p className="text-xs text-foreground/70">{p.why}</p>
+                      <div className="flex flex-wrap gap-2">
+                        <Button size="sm" variant="accent" loading={busy === `use:${p.rowKey}`} disabled={busy !== null} onClick={() => use(p.rowKey, p.label)}>
+                          Use it
+                        </Button>
+                        {editState.canDismiss && (
+                          <Button size="sm" variant="ghost" loading={busy === `dismiss:${p.rowKey}`} disabled={busy !== null} onClick={() => notLoan(p.rowKey, p.label)}>
+                            Not a loan account
+                          </Button>
+                        )}
+                      </div>
+                    </div>
                   ))}
                 </div>
               </Section>
@@ -253,7 +406,7 @@ function ViewerDialog({ source, label, onClose, shown, renderCopy, renderLink }:
               <Section title="Lines that make it up">
                 <div className="flex flex-col gap-1.5">
                   {parts.map((p) => (
-                    <Pick key={p.id} item={p} selectable={hasPdf && !!p.source} selected={p.id === selectedId} onSelect={() => setSelectedId(p.id)} subtitle={p.source ? `Page ${p.source.page}` : 'Not printed in this column'} />
+                    <Pick key={p.id} item={p} selectable={hasPdf && !!p.source} selected={p.id === selected?.id} onSelect={() => select(p.id)} subtitle={p.source ? `Page ${p.source.page}` : 'Not printed in this column'} />
                   ))}
                 </div>
               </Section>
@@ -281,9 +434,16 @@ function ViewerDialog({ source, label, onClose, shown, renderCopy, renderLink }:
                 <p className="text-[13px] text-foreground/80">{source.rule}</p>
               </Section>
             )}
+            {/* The PDF shows the printed lines; what is said beside the figure stays. */}
+            {hasPdf && source.note && (
+              <Section title="Note">
+                <p className="text-[13px] text-foreground/80">{source.note}</p>
+              </Section>
+            )}
 
-            {(notes.length > 0 || renderLink) && (
-              <Section title={figures.length > 0 ? 'Details' : 'Where it comes from'}>
+            {/* No PDF (the ATO rows, an amount staff typed): the short explanation. */}
+            {!hasPdf && (notes.length > 0 || renderLink) && (
+              <Section title="Where it comes from">
                 <div className="flex flex-col gap-1 text-[13px] leading-relaxed text-foreground/80" data-explanation>
                   {notes.map((line, i) => (
                     <p key={i} className="whitespace-pre-line break-words">
@@ -295,7 +455,7 @@ function ViewerDialog({ source, label, onClose, shown, renderCopy, renderLink }:
               </Section>
             )}
 
-            {hasPdf && items.length > 0 && <p className="text-xs text-muted">Click any line to find it in the PDF.</p>}
+            {hasPdf && items.length > 0 && <p className="text-xs text-muted">Click any line to find it in the PDF.{tools && ' Point at a printed line in the PDF to add it to this figure.'}</p>}
           </div>
 
           {hasPdf && documentId && (
@@ -305,8 +465,11 @@ function ViewerDialog({ source, label, onClose, shown, renderCopy, renderLink }:
               filename={filename}
               getPdf={getPdf}
               target={selected && selected.source?.documentId === documentId ? selected : null}
-              startPage={selected?.source?.page ?? linkDoc?.page ?? 1}
+              startPage={startPage}
               onPageCount={setPageCount}
+              documents={documents}
+              onPickDocument={setPickedDoc}
+              tools={tools}
             />
           )}
         </div>
@@ -364,6 +527,27 @@ function Pick({ item, subtitle, selectable, selected, onSelect, strong = false }
 
 type PaneState = { status: 'loading' } | { status: 'ready'; pages: ViewerPage[] } | { status: 'error' }
 
+/** What the PDF side needs to add a printed line to the figure (a key figure's viewer only). */
+interface RowTools {
+  figure: string
+  multiple: boolean
+  /** Every line the app has read, with where it is printed. */
+  candidates: PrintedCandidate[]
+  /** Row keys already in the figure. */
+  included: ReadonlySet<string>
+  busy: string | null
+  onAdd: (rowKey: string, label: string) => void
+  onRemove: (rowKey: string, label: string) => void
+}
+
+/** A printed line the app has read, found on a page of the PDF. */
+interface FoundRow {
+  rowKey: string
+  label: string
+  page: number
+  box: Box
+}
+
 function PdfPane({
   documentId,
   filename,
@@ -371,6 +555,9 @@ function PdfPane({
   target,
   startPage,
   onPageCount,
+  documents,
+  onPickDocument,
+  tools,
 }: {
   documentId: string
   filename: string | null
@@ -378,6 +565,10 @@ function PdfPane({
   target: Item | null
   startPage: number
   onPageCount: (n: number | null) => void
+  /** The statement PDFs staff can switch between (a key figure's viewer; fewer than two: none). */
+  documents: { id: string; filename: string }[]
+  onPickDocument: (id: string) => void
+  tools: RowTools | null
 }) {
   const [state, setState] = useState<PaneState>({ status: 'loading' })
   const [zoom, setZoom] = useState(1)
@@ -411,6 +602,36 @@ function PdfPane({
     return s && page ? locateLine(page.items, { text: s.text, header: s.header, amount: target.amount }) : null
   }, [target, page])
 
+  // The lines the app has read that are printed on this document's pages, found on the page.
+  const found = useMemo<FoundRow[]>(() => {
+    if (!tools || state.status !== 'ready') return []
+    const out: FoundRow[] = []
+    const seen = new Set<string>()
+    for (const c of tools.candidates) {
+      for (const at of c.at) {
+        if (at.documentId !== documentId || seen.has(c.rowKey)) continue
+        const p = state.pages[at.page - 1]
+        const hit = p ? locateLine(p.items, { text: at.text, header: at.header }) : null
+        if (!hit) continue
+        seen.add(c.rowKey)
+        out.push({ rowKey: c.rowKey, label: c.label, page: at.page, box: hit.row })
+      }
+    }
+    return out.sort((a, b) => a.page - b.page || a.box.y - b.box.y)
+  }, [tools, state, documentId])
+  // One tab stop for all of them; the arrow keys move between them.
+  const [activeRow, setActiveRow] = useState<string | null>(null)
+  const tabbable = found.some((f) => f.rowKey === activeRow) ? activeRow : (found[0]?.rowKey ?? null)
+  function moveRow(from: string, key: string) {
+    const at = found.findIndex((f) => f.rowKey === from)
+    const next = key === 'Home' ? 0 : key === 'End' ? found.length - 1 : Math.max(0, Math.min(found.length - 1, at + (key === 'ArrowDown' ? 1 : -1)))
+    const target = found[next]
+    if (!target) return
+    setActiveRow(target.rowKey)
+    const all = scroller.current?.querySelectorAll<HTMLElement>('[data-row-action]') ?? []
+    for (const el of all) if (el.dataset.rowAction === target.rowKey) el.focus()
+  }
+
   // Scroll to the selected line (instantly the first time).
   const first = useRef(true)
   useLayoutEffect(() => {
@@ -440,7 +661,17 @@ function PdfPane({
   return (
     <div className="flex min-h-0 min-w-0 flex-col">
       <div className="flex h-12 flex-none items-center gap-3 border-b border-border px-4 text-[13px]">
-        <p className="min-w-0 truncate text-foreground/80">{filename ?? 'PDF'}</p>
+        {documents.length > 1 ? (
+          <Dropdown
+            label="Statement PDF"
+            value={documentId}
+            options={documents.map((d) => ({ value: d.id, label: d.filename }))}
+            onChange={onPickDocument}
+            className="h-8 min-w-0 max-w-[340px] flex-1"
+          />
+        ) : (
+          <p className="min-w-0 truncate text-foreground/80">{filename ?? 'PDF'}</p>
+        )}
         <div className="flex-1" />
         {state.status === 'ready' && (
           <p className="whitespace-nowrap text-muted" aria-live="polite">
@@ -495,6 +726,11 @@ function PdfPane({
             zoom={zoom}
             mark={p.number === pageNo ? location : null}
             markKey={target?.id ?? ''}
+            rows={found.filter((f) => f.page === p.number)}
+            tools={tools}
+            tabbable={tabbable}
+            onFocusRow={setActiveRow}
+            onMoveRow={moveRow}
             setEl={(el) => {
               if (el) pageEls.current.set(p.number, el)
               else pageEls.current.delete(p.number)
@@ -506,7 +742,29 @@ function PdfPane({
   )
 }
 
-function PageView({ page, zoom, mark, markKey, setEl }: { page: ViewerPage; zoom: number; mark: { row: Box; cell: Box | null } | null; markKey: string; setEl: (el: HTMLDivElement | null) => void }) {
+function PageView({
+  page,
+  zoom,
+  mark,
+  markKey,
+  setEl,
+  rows,
+  tools,
+  tabbable,
+  onFocusRow,
+  onMoveRow,
+}: {
+  page: ViewerPage
+  zoom: number
+  mark: { row: Box; cell: Box | null } | null
+  markKey: string
+  setEl: (el: HTMLDivElement | null) => void
+  rows: FoundRow[]
+  tools: RowTools | null
+  tabbable: string | null
+  onFocusRow: (rowKey: string) => void
+  onMoveRow: (from: string, key: string) => void
+}) {
   const wrap = useRef<HTMLDivElement | null>(null)
   const canvas = useRef<HTMLCanvasElement>(null)
   // Without IntersectionObserver (old browsers, tests): draw at once.
@@ -539,6 +797,93 @@ function PageView({ page, zoom, mark, markKey, setEl }: { page: ViewerPage; zoom
     >
       <canvas ref={canvas} aria-label={`Page ${page.number}`} role="img" style={{ width: w, height: h }} className="block" />
       {mark && <Marks key={markKey} mark={mark} zoom={zoom} />}
+      {tools && rows.length > 0 && (
+        <div role="group" aria-label={`Printed lines on page ${page.number}`}>
+          {rows.map((r) => (
+            <RowActions key={r.rowKey} row={r} zoom={zoom} tools={tools} tabbable={tabbable === r.rowKey} onFocusRow={onFocusRow} onMoveRow={onMoveRow} />
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+/**
+ * A printed line the app has read: lightly shaded under the pointer or the keyboard, with a small
+ * "+ Add to <figure>" (or "Included" and "−" when it is already in) just right of the line, centred on it,
+ * so it never covers another line's figures. Reachable by keyboard: one tab stop
+ * for all the lines, the arrow keys between them, each button labelled with its line.
+ */
+function RowActions({
+  row,
+  zoom,
+  tools,
+  tabbable,
+  onFocusRow,
+  onMoveRow,
+}: {
+  row: FoundRow
+  zoom: number
+  tools: RowTools
+  tabbable: boolean
+  onFocusRow: (rowKey: string) => void
+  onMoveRow: (from: string, key: string) => void
+}) {
+  const inside = tools.included.has(row.rowKey)
+  const b = row.box
+  const reveal = 'opacity-0 transition-opacity duration-150 ease-out group-hover:opacity-100 group-focus-within:opacity-100 motion-reduce:transition-none'
+  function keys(e: ReactKeyboardEvent<HTMLButtonElement>) {
+    if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) {
+      e.preventDefault()
+      e.stopPropagation()
+      onMoveRow(row.rowKey, e.key)
+    }
+  }
+  return (
+    <div
+      data-testid="pdf-row"
+      className="group absolute rounded-[3px] transition-colors duration-150 focus-within:bg-accent/10 hover:bg-accent/10 motion-reduce:transition-none"
+      style={{ left: (b.x - 4) * zoom, top: (b.y - 2) * zoom, width: (b.width + 8) * zoom, height: (b.height + 4) * zoom }}
+    >
+      <div className={cn('absolute left-full top-1/2 z-10 ml-1.5 flex -translate-y-1/2 items-center gap-1 whitespace-nowrap', reveal)}>
+        {inside ? (
+          <>
+            <span className="inline-flex h-6 items-center gap-1 rounded-full bg-success/15 px-2 text-[11px] font-medium text-success">
+              <Check className="h-3 w-3" aria-hidden="true" />
+              Included
+            </span>
+            <button
+              type="button"
+              data-row-action={row.rowKey}
+              tabIndex={tabbable ? 0 : -1}
+              disabled={tools.busy !== null}
+              aria-label={`Remove ${row.label} from ${tools.figure} (line in the PDF)`}
+              title={`Remove from ${tools.figure}`}
+              onFocus={() => onFocusRow(row.rowKey)}
+              onKeyDown={keys}
+              onClick={() => tools.onRemove(row.rowKey, row.label)}
+              className="inline-flex h-6 w-6 items-center justify-center rounded-full border border-border bg-card text-foreground/80 shadow-sm hover:border-destructive/60 hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-40"
+            >
+              <Minus className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          </>
+        ) : (
+          <button
+            type="button"
+            data-row-action={row.rowKey}
+            tabIndex={tabbable ? 0 : -1}
+            disabled={tools.busy !== null}
+            aria-label={`${tools.multiple ? 'Add' : 'Use'} ${row.label} ${tools.multiple ? 'to' : 'for'} ${tools.figure}`}
+            onFocus={() => onFocusRow(row.rowKey)}
+            onKeyDown={keys}
+            onClick={() => tools.onAdd(row.rowKey, row.label)}
+            className="inline-flex h-6 items-center gap-1 rounded-full bg-accent px-2.5 text-[11px] font-medium text-white shadow-sm hover:bg-accent/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-1 disabled:opacity-40"
+          >
+            <Plus className="h-3 w-3" aria-hidden="true" />
+            {tools.multiple ? 'Add to' : 'Use for'} {tools.figure}
+          </button>
+        )}
+      </div>
     </div>
   )
 }

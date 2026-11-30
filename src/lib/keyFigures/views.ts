@@ -1,6 +1,7 @@
 import type { Meaning } from '@/lib/printed/meanings'
 import type { MappedLine, MappingEntry } from '@/lib/printed/mapping'
 import { HEADLINE_ROWS, type HeadlineCell, type HeadlineRow, type IcaHeadline } from '@/lib/printed/headline'
+import type { PossibleLine } from '@/lib/printed/autoMapping'
 import type { FigureLine, KeyFigures } from './engine'
 
 /**
@@ -63,6 +64,23 @@ export function headlineRowsFrom(kf: KeyFigures, mapping: MappingEntry[], ica: I
       notCounted: figure?.notCounted ?? [],
     }
   })
+}
+
+/**
+ * The possible lines per figure, without the ones staff turned down ("Not a loan account"). The director
+ * loan (Debit) also carries the ones the SBR prediction offers (its director loan input), so the viewer
+ * and the prediction page show the same lines; a line both offer shows once.
+ */
+export function possibleFrom(kf: KeyFigures): Partial<Record<Meaning, PossibleLine[]>> {
+  const out: Partial<Record<Meaning, PossibleLine[]>> = {}
+  for (const figure of Object.values(kf.figures)) if (figure && figure.possible.length) out[figure.meaning] = [...figure.possible]
+  const offered = kf.prediction.directorLoanReceivable.possible
+  if (offered.length) {
+    const have = new Set((out.loan_receivable ?? []).map((p) => p.rowKey))
+    const extra = offered.filter((p) => !have.has(p.rowKey)).map((p): PossibleLine => ({ rowKey: p.rowKey, label: p.label, value: p.value, column: null, why: p.hint }))
+    if (extra.length) out.loan_receivable = [...(out.loan_receivable ?? []), ...extra]
+  }
+  return out
 }
 
 /** One figure's value per period, as the "Confirm key figures" cards show it; null: no figure. */

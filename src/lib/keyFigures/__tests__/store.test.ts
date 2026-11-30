@@ -2,8 +2,9 @@ import { describe, it, expect } from 'vitest'
 import { buildPrintedComparison, type ComparisonDocument } from '@/lib/printed/compare'
 import type { PrintedColumn, PrintedRow } from '@/lib/printed/types'
 import { autoMapping } from '@/lib/printed/autoMapping'
-import { changedParts, fingerprint, keyFiguresFor, type KeyFigureInputs } from '../store'
+import { changedFigures, changedParts, fingerprint, keyFiguresFor, type KeyFigureInputs } from '../store'
 import { diffSummaries, summarise } from '../summary'
+import { possibleFrom } from '../views'
 import { ENGINE_VERSION } from '../engine'
 
 /** The stored key figures (migration 0068): worked out again only when an input changes. Synthetic. */
@@ -138,5 +139,53 @@ describe('the release diff', () => {
       ])
       expect(diffSummaries(summarise(a.result), summarise(a.result))).toEqual([])
     })
+  })
+})
+
+describe('changedFigures: what a save route answers with', () => {
+  it('a loan line answers for both loan figures; another figure only for itself; the choices say what is chosen', async () => {
+    const i = inputs()
+    const { result } = await keyFiguresFor(fakeDb().db, 'c1', i)
+    const loan = changedFigures(i, result, ['loan_receivable'])
+    expect(Object.keys(loan.figures).sort()).toEqual(['loan_payable', 'loan_receivable'])
+    expect(loan.figures.loan_receivable?.cells.FY2026.value).toBe(5_000)
+    expect(loan.choices.loan_receivable).toMatchObject({ notPrinted: false, auto: true })
+    expect(loan.choices.loan_receivable?.rowKeys).toHaveLength(1)
+    expect(loan.periods.map((p) => p.key)).toEqual(['FY2026'])
+    const other = changedFigures(i, result, ['net_profit'])
+    expect(Object.keys(other.figures)).toEqual(['net_profit'])
+  })
+
+  it('the figures after a choice are stored before anything else runs: a changed choice is a new current result, with no AI check', async () => {
+    const { db, rows } = fakeDb()
+    await keyFiguresFor(db, 'c1', inputs())
+    const base = inputs()
+    const after = { ...base, effective: { ...base.effective, mapping: [] }, dismissed: new Set(['loan_receivable|x']) }
+    const snapshot = await keyFiguresFor(db, 'c1', after)
+    expect(snapshot).toMatchObject({ stored: true, reason: 'choices' })
+    expect(rows.map((x) => [x.is_current, x.reason])).toEqual([
+      [false, 'first'],
+      [true, 'choices'],
+    ])
+    // Not run here: the check is left for after the answer (refreshKeyFigures), never worked out on the way.
+    expect(snapshot.aiCheck.status).toBe('not_run')
+  })
+})
+
+describe('possibleFrom: the lines the viewer offers', () => {
+  it('the director loan lines the prediction offers join the key figure ones, a line both offer shows once, and the save answer carries them', async () => {
+    const i = inputs()
+    const { result } = await keyFiguresFor(fakeDb().db, 'c1', i)
+    const line = (rowKey: string) => ({ rowKey, label: rowKey, value: 10, column: 'FY2026', why: 'Reads like a loan.' })
+    const kf = structuredClone(result)
+    kf.figures.loan_receivable!.possible = [line('a'), line('b')]
+    kf.prediction.directorLoanReceivable.possible = [
+      { rowKey: 'b', label: 'b', value: 10, hint: 'Printed as a negative amount.' },
+      { rowKey: 'c', label: 'c', value: 88, hint: 'Printed as a negative amount.' },
+    ]
+    const offered = possibleFrom(kf)
+    expect(offered.loan_receivable?.map((p) => p.rowKey)).toEqual(['a', 'b', 'c'])
+    expect(offered.loan_receivable?.[2]).toMatchObject({ value: 88, why: 'Printed as a negative amount.' })
+    expect(changedFigures(i, kf, ['loan_receivable']).possible.loan_receivable?.map((p) => p.rowKey)).toEqual(['a', 'b', 'c'])
   })
 })

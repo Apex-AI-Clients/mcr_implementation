@@ -123,7 +123,9 @@ describe('PrintedComparisonClient', () => {
     const totals = document.querySelector('tr[data-row="total_assets"]') as HTMLElement
     await user.click(within(totals).getByRole('button', { name: 'Where 1,450 comes from' }))
     const panel = screen.getByRole('dialog', { name: 'Where 1,450 comes from' })
-    expect(panel.textContent).toContain('page 2 of fy2025.pdf')
+    // The file and page are in "Where it's printed" (the old Details text is gone when there is a PDF).
+    expect(panel.textContent).toContain('fy2025.pdf')
+    expect(panel.textContent).toContain('page 2')
     await user.click(within(panel).getByRole('button', { name: 'Copy this line' }))
     expect(writeText).toHaveBeenCalledWith('Total Assets 1450')
   })

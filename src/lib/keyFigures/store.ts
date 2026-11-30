@@ -5,7 +5,10 @@ import { applyAutoMapping, loadDismissedLines, loadMapping, loadRelatedNames, ty
 import type { MappingEntry } from '@/lib/printed/mapping'
 import type { RelatedNames } from '@/lib/printed/dictionary'
 import type { Json } from '@/types/database'
-import { ENGINE_VERSION, resolveKeyFigures, type KeyFigures } from './engine'
+import { ENGINE_VERSION, resolveKeyFigures, type KeyFigure, type KeyFigures } from './engine'
+import type { Meaning } from '@/lib/printed/meanings'
+import type { PossibleLine } from '@/lib/printed/autoMapping'
+import { possibleFrom } from './views'
 import { checkInvariants, holdFailures, type InvariantReport } from './invariants'
 import { raiseDeveloperAlert } from '@/lib/alerts/developerAlert'
 import { compareAgain, compareWithEngine, holdDisagreements, notRun, type AiCheckReport } from './aiCheck'
@@ -290,6 +293,60 @@ export async function refreshKeyFigures(supabase: ServerClient, clientId: string
     if (snapshot.reason !== 'stored') console.info(`[key-figures] ${why}: ${snapshot.reason}${snapshot.stored ? '' : ' (not stored)'}`)
   } catch (err) {
     console.error(`[key-figures] could not refresh after ${why}:`, err instanceof Error ? err.message : err)
+  }
+}
+
+/** What staff chose for one meaning, as the viewer needs it ("Remove" and "Add" send the whole list). */
+export interface FigureChoice {
+  rowKeys: string[]
+  notPrinted: boolean
+  /** Chosen by the rules or the AI, not by staff. */
+  auto: boolean
+}
+
+/** The figures a choice changed, as the save routes answer: shown at once, before the page reloads. */
+export interface ChangedFigures {
+  periods: KeyFigures['periods']
+  figures: Partial<Record<Meaning, KeyFigure>>
+  choices: Partial<Record<Meaning, FigureChoice>>
+  /** The possible lines now (the key figure's and the prediction's, once each), for the figures touched. */
+  possible: Partial<Record<Meaning, PossibleLine[]>>
+}
+
+const LOAN_SIDES: Meaning[] = ['loan_receivable', 'loan_payable']
+
+/** The figures a choice touched, and what is chosen for them now. Pure. */
+export function changedFigures(inputs: KeyFigureInputs, result: KeyFigures, meanings: Meaning[]): ChangedFigures {
+  const touched = [...new Set(meanings.flatMap((m) => (LOAN_SIDES.includes(m) ? LOAN_SIDES : [m])))]
+  const figures: ChangedFigures['figures'] = {}
+  const choices: ChangedFigures['choices'] = {}
+  for (const m of touched) {
+    const figure = result.figures[m]
+    if (figure) figures[m] = figure
+    const entries = inputs.effective.mapping.filter((e) => e.meaning === m)
+    choices[m] = { rowKeys: entries.filter((e) => !e.nonePrinted && e.rowKey).map((e) => e.rowKey), notPrinted: entries.some((e) => e.nonePrinted), auto: entries.length > 0 && entries.every((e) => !!e.autoRule) }
+  }
+  const offered = possibleFrom(result)
+  const possible: ChangedFigures['possible'] = {}
+  for (const m of touched) possible[m] = offered[m] ?? []
+  return { periods: result.periods, figures, choices, possible }
+}
+
+/**
+ * After a staff choice: work the key figures out NOW and store them (no AI check: that follows in
+ * `after()`, never on the way to the answer), and return the figures the choice touched, so the
+ * viewer shows the new numbers without waiting for a reload. The two loan sides are one reading, so
+ * either answers for both. Never throws: null means the figures could not be worked out now (the
+ * page reload works them out).
+ */
+export async function recomputeAfterChoice(supabase: ServerClient, clientId: string, meanings: Meaning[], loaded?: LoadedComparison): Promise<ChangedFigures | null> {
+  try {
+    const inputs = await loadKeyFigureInputs(supabase, clientId, { loaded })
+    const { result } = await keyFiguresFor(supabase, clientId, inputs)
+    return changedFigures(inputs, result, meanings)
+  } catch (err) {
+    console.error('[key-figures] could not work the figures out after a choice:', err instanceof Error ? err.message : err)
+    return null
   }
 }
 

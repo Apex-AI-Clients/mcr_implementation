@@ -1,0 +1,149 @@
+'use client'
+
+import { useMemo, useState, type ReactNode } from 'react'
+import { useRouter } from 'next/navigation'
+import { SourceEditorContext, type EditOutcome, type FigureEditState, type SourceEditor } from '@/components/ui/SourceEditor'
+import type { PrintedComparison } from '@/lib/printed/compare'
+import { formatPrinted } from '@/lib/printed/csv'
+import { MEANING, type Meaning } from '@/lib/printed/meanings'
+import type { MappingEntry } from '@/lib/printed/mapping'
+import type { MappingSelection } from '@/lib/printed/mappingStore'
+import type { PossibleLine } from '@/lib/printed/autoMapping'
+import type { HeadlineRow } from '@/lib/printed/headline'
+import { comparisonDocuments, printedCandidates, rowKeyOfSource, type SourceEdit } from '@/lib/sources'
+import { figureSourceFrom, headlineLabel, lineKeysOf, valueAt } from '@/lib/keyFigures/figureSource'
+import type { ChangedFigures, FigureChoice } from '@/lib/keyFigures/store'
+
+/**
+ * Lets the source viewers on the headline figures fix a key figure: remove a printed line, add one
+ * (from the PDF or a possible line), say a possible line is not a loan account. Each change is saved
+ * for every year, the server works the figures out before it answers, and the answer rebuilds the
+ * figure's source for the viewer; the page then reloads so the cards and the table match.
+ */
+
+const LOAN_SIDES: Meaning[] = ['loan_receivable', 'loan_payable']
+const isLoan = (m: Meaning) => LOAN_SIDES.includes(m)
+
+interface Props {
+  clientId: string
+  comparison: PrintedComparison
+  rows: HeadlineRow[]
+  /** The choices as they stand (staff, rules, AI). */
+  mapping: MappingEntry[]
+  /** Possible lines per figure (not the ones staff turned down). */
+  possible: Partial<Record<Meaning, PossibleLine[]>>
+  /** "Confirm key figures", for a figure with no line. */
+  confirmUrl: string
+  children: ReactNode
+}
+
+interface Answered {
+  figures: ChangedFigures['figures']
+  choices: ChangedFigures['choices']
+  possible: ChangedFigures['possible']
+}
+
+const NOTHING: Answered = { figures: {}, choices: {}, possible: {} }
+const answer = (m: Meaning, a: NonNullable<MappingSelection[Meaning]>): MappingSelection => ({ [m]: a }) as MappingSelection
+
+export function FigureEditProvider({ clientId, comparison, rows, mapping, possible, confirmUrl, children }: Props) {
+  const router = useRouter()
+  // The server's latest answer; dropped once the page reloads with the same facts.
+  const [answered, setAnswered] = useState<Answered>(NOTHING)
+  const [props, setProps] = useState({ mapping, possible, rows })
+  if (props.mapping !== mapping || props.possible !== possible || props.rows !== rows) {
+    setProps({ mapping, possible, rows })
+    setAnswered(NOTHING)
+  }
+
+  const editor = useMemo<SourceEditor>(() => {
+    const rowByKey = new Map(comparison.tables.flatMap((t) => t.rows.map((r) => [r.key, r] as const)))
+    const labelOf = (rowKey: string) => rowByKey.get(rowKey)?.label.trim() || mapping.find((e) => e.rowKey === rowKey)?.label || '(no label)'
+
+    const choiceOf = (m: Meaning, now: Answered): FigureChoice => {
+      const c = now.choices[m]
+      if (c) return c
+      const entries = mapping.filter((e) => e.meaning === m)
+      return { rowKeys: entries.filter((e) => !e.nonePrinted && e.rowKey).map((e) => e.rowKey), notPrinted: entries.some((e) => e.nonePrinted), auto: entries.length > 0 && entries.every((e) => !!e.autoRule) }
+    }
+
+    /** The row keys of the printed lines a figure is made of, in every year it is printed. */
+    const linesOf = (m: Meaning, now: Answered): string[] => {
+      const answeredFigure = now.figures[m]
+      const row = rows.find((r) => r.meaning === m)
+      const cells = answeredFigure ? Object.values(answeredFigure.cells) : (row?.cells ?? []).flatMap((c) => (c.kind === 'value' ? [{ lines: c.lines }] : []))
+      const found = new Set(lineKeysOf(comparison, cells))
+      // The chosen lines count even when a year does not print them (not for the loan sides: which side they land on depends on the year).
+      if (!isLoan(m)) for (const k of choiceOf(m, now).rowKeys) found.add(k)
+      return [...found]
+    }
+
+    const stateFor = (m: Meaning, now: Answered): FigureEditState => {
+      const lines = linesOf(m, now)
+      return {
+        figure: headlineLabel(m),
+        multiple: MEANING[m].multiple,
+        lines: lines.map((rowKey) => ({ rowKey, label: labelOf(rowKey) })),
+        // A line now in the figure is not "possible" any more.
+        possible: (now.possible[m] ?? possible[m] ?? []).filter((p) => !lines.includes(p.rowKey)).map((p) => ({ rowKey: p.rowKey, label: p.label, amount: p.value, column: p.column, why: p.why })),
+        canDismiss: isLoan(m),
+      }
+    }
+
+    const fail = (message: string): never => {
+      throw new Error(message)
+    }
+
+    async function send(edit: SourceEdit, url: string, init: RequestInit): Promise<EditOutcome> {
+      const res = await fetch(url, { ...init, headers: { 'content-type': 'application/json' } })
+      const body = (await res.json().catch(() => ({}))) as Partial<ChangedFigures> & { error?: string }
+      if (!res.ok) return fail(body.error ?? 'Could not save the change')
+      router.refresh()
+      const figure = body.figures?.[edit.meaning]
+      const index = comparison.columns.findIndex((c) => c.key === edit.column)
+      if (!figure || !body.choices || index < 0) return fail('Saved. The new figure could not be worked out yet: reload the page to see it.')
+      const now: Answered = { figures: { ...answered.figures, ...body.figures }, choices: { ...answered.choices, ...body.choices }, possible: { ...answered.possible, ...body.possible } }
+      setAnswered(now)
+      const value = valueAt(figure, edit.column)
+      return { source: figureSourceFrom(figure, comparison, index, confirmUrl), amount: value === null ? '—' : formatPrinted(value), state: stateFor(edit.meaning, now) }
+    }
+
+    const put = (edit: SourceEdit, selection: MappingSelection) => send(edit, `/api/admin/clients/${clientId}/line-mapping`, { method: 'PUT', body: JSON.stringify({ selection }) })
+
+    return {
+      state: (edit) => (rows.some((r) => r.meaning === edit.meaning) ? stateFor(edit.meaning, answered) : null),
+      rowKeyOf: (source) => rowKeyOfSource(comparison.tables, source),
+      candidates: (edit) => printedCandidates(comparison, MEANING[edit.meaning].statement),
+      documents: () => comparisonDocuments(comparison),
+
+      async remove(edit, rowKey) {
+        const m = edit.meaning
+        const lines = linesOf(m, answered)
+        // The last line too: the figure is then "not printed" (the owner, 30 Nov 2026).
+        if (!isLoan(m)) {
+          const rest = lines.filter((k) => k !== rowKey)
+          return put(edit, answer(m, rest.length ? { rowKeys: rest } : { none: true }))
+        }
+        // A loan line sits on the side its section and sign say, whichever side it was chosen for: take it off the one that holds it.
+        const holder = LOAN_SIDES.find((s) => choiceOf(s, answered).rowKeys.includes(rowKey)) ?? m
+        const held = choiceOf(holder, answered).rowKeys.includes(rowKey) ? choiceOf(holder, answered).rowKeys : lines
+        const rest = held.filter((k) => k !== rowKey)
+        return put(edit, answer(holder, rest.length ? { rowKeys: rest } : { none: true }))
+      },
+
+      async add(edit, rowKey) {
+        const m = edit.meaning
+        if (!MEANING[m].multiple) return put(edit, answer(m, { rowKeys: [rowKey] }))
+        if (isLoan(m)) {
+          const other = LOAN_SIDES.find((s) => s !== m)!
+          if (choiceOf(other, answered).rowKeys.includes(rowKey)) return fail(`“${labelOf(rowKey)}” is already one of the loan account lines.`)
+        }
+        return put(edit, answer(m, { rowKeys: [...new Set([...choiceOf(m, answered).rowKeys, rowKey])] }))
+      },
+
+      dismiss: (edit, rowKey) => send(edit, `/api/admin/clients/${clientId}/line-dismissals`, { method: 'POST', body: JSON.stringify({ meaning: edit.meaning, rowKey }) }),
+    }
+  }, [answered, clientId, comparison, confirmUrl, mapping, possible, rows, router])
+
+  return <SourceEditorContext.Provider value={editor}>{children}</SourceEditorContext.Provider>
+}

@@ -196,4 +196,70 @@ describe('SourceViewer', () => {
       expect(dialog.contains(document.activeElement)).toBe(true)
     }
   })
+
+  it('with a PDF there is no Details section (the note beside the figure stays); without one it is "Where it comes from"', async () => {
+    render(<SourcedAmount value={1500} source={{ ...withPdf, note: 'Printed as a negative liability', from: [...withPdf.from, 'Printed as a negative liability'] }} />)
+    let dialog = await openViewer()
+    const headings = within(dialog).getAllByRole('heading', { level: 3 }).map((h) => h.textContent)
+    expect(headings).not.toContain('Details')
+    expect(headings).not.toContain('Where it comes from')
+    expect(headings).toContain('Note')
+    expect(dialog.textContent).toContain('Printed as a negative liability')
+    expect(within(dialog).queryByText(/printed 1,500.00 — page 2 of bank-statements.pdf/)).toBeNull()
+    cleanup()
+
+    render(<SourcedAmount value={1200} source={withoutPdf} />)
+    dialog = await openViewer('$1,200')
+    expect(within(dialog).getAllByRole('heading', { level: 3 }).map((h) => h.textContent)).toEqual(['Where it comes from'])
+  })
+
+  it('one person’s account: the name and net above their lines', async () => {
+    const lines = (label: string, amount: number, group: string) => ({ label, amount, source: cell(label, String(amount), 1), kind: 'Printed line', group })
+    render(
+      <SourcedAmount
+        value={216238.19}
+        cents
+        source={{
+          ...withPdf,
+          printed: [
+            lines('Loan - Matthew Trow', 300000, 'Matthew Trow — net $216,238.19'),
+            lines('Drawings - Matthew Trow', -83761.81, 'Matthew Trow — net $216,238.19'),
+            lines('Loan - Anna Lee', 5000, 'Anna Lee — net $5,000.00'),
+          ],
+          parts: [],
+          check: null,
+        }}
+      />,
+    )
+    const dialog = await openViewer('$216,238.19')
+    const names = within(dialog).getAllByText(/ — net /).map((e) => e.textContent)
+    expect(names).toEqual(['Matthew Trow — net $216,238.19', 'Anna Lee — net $5,000.00'])
+    expect(dialog.textContent!.indexOf('Matthew Trow — net')).toBeLessThan(dialog.textContent!.indexOf('Loan - Matthew Trow'))
+    expect(dialog.textContent!.indexOf('Loan - Matthew Trow')).toBeLessThan(dialog.textContent!.indexOf('Anna Lee — net'))
+  })
+
+  it('is 1600px wide (at most 95vw) with a 440px left column; a source without a PDF stays narrow', async () => {
+    render(<SourcedAmount value={1500} source={withPdf} />)
+    const dialog = await openViewer()
+    expect(dialog.className).toContain('sm:w-[1600px]')
+    expect(dialog.className).toContain('sm:max-w-[95vw]')
+    expect(dialog.querySelector('[class*="md:grid-cols-[440px_minmax(0,1fr)]"]')).not.toBeNull()
+    // The phone layout: full screen, the columns stacked.
+    expect(dialog.className).toContain('w-screen')
+    expect(dialog.querySelector('[class*="grid-rows-[minmax(0,40%)_minmax(0,1fr)]"]')).not.toBeNull()
+    cleanup()
+    render(<SourcedAmount value={1200} source={withoutPdf} />)
+    expect((await openViewer('$1,200')).className).toContain('sm:w-[560px]')
+  })
+
+  it('a read-only amount: no remove buttons, no possible lines, no picker, nothing over the PDF', async () => {
+    render(<SourcedAmount value={1500} source={withPdf} />)
+    const dialog = await openViewer()
+    await waitFor(() => expect(dialog.textContent).toContain('of 2'))
+    expect(within(dialog).queryByRole('button', { name: /^Remove / })).toBeNull()
+    expect(within(dialog).queryByRole('combobox')).toBeNull()
+    expect(within(dialog).queryByTestId('possible-lines')).toBeNull()
+    expect(dialog.querySelector('[data-row-action]')).toBeNull()
+    expect(within(dialog).getAllByRole('heading', { level: 3 }).map((h) => h.textContent)).toEqual(["Where it's printed", 'The figure', 'Lines that make it up'])
+  })
 })

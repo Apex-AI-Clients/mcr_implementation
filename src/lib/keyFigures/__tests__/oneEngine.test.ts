@@ -43,7 +43,7 @@ const AS_PRINTED: Record<string, string> = {
   'lib/dpn/parse.ts': 'director penalty notices (not statements)',
   'lib/ai/keyFigureCheck.ts': "sends each printed line's amounts to the independent AI check and checks Claude's contributions against them (never a figure shown)",
   'lib/cvl/entryMap.ts': 'the CVL forms\' own boxes (not statements)',
-  'lib/sources.ts': 'the source viewer lists the printed lines under a printed total, as printed, and whether they add up (never a figure shown)',
+  'lib/sources.ts': 'the source viewer lists the printed lines under a printed total, as printed, and whether they add up; which row a printed line is, which PDFs the comparison reads and which lines a PDF page prints, to add a line from the PDF (never a figure shown)',
 }
 
 /** The engine's internal steps: called only inside the engine. */
