@@ -101,7 +101,7 @@ export function PrintedComparisonClient({ clientId, basePath = `/clients/${clien
             <h1 className="text-xl font-semibold text-foreground">Financial Statements — Headline Figures</h1>
             <p className="text-sm text-foreground/60 mt-0.5">{clientName}</p>
             <p className="text-xs text-foreground/40 mt-1">
-              Each figure as printed in the uploaded statements, years side by side. Hover the ⓘ to see the file, page and printed line.
+              Each figure as printed in the uploaded statements, years side by side. Click the ⓘ to see the file, page and printed line.
             </p>
           </div>
           <div className="no-print flex flex-wrap items-center gap-2">
