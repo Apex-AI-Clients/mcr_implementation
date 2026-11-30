@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse, after } from 'next/server'
-import { refreshKeyFigures } from '@/lib/keyFigures/store'
+import { recomputeAfterChoice, refreshKeyFigures } from '@/lib/keyFigures/store'
 import { z } from 'zod'
 import { getSupabaseServerClient } from '@/lib/supabase/server'
 import { requireStaffUser, staffAuthorName } from '@/lib/auth/staff'
@@ -33,11 +33,14 @@ export async function PUT(req: NextRequest, { params }: Params) {
     if (!parsed.success) return NextResponse.json({ error: 'Invalid request' }, { status: 400 })
 
     const supabase = getSupabaseServerClient()
-    const { comparison } = await loadPrintedComparison(supabase, clientId)
-    const mapping = await saveMapping(supabase, clientId, staffAuthorName(staff), parsed.data.selection as MappingSelection, comparison)
-    // The stored key figures (migration 0068) follow the change, after the answer is sent.
+    const loaded = await loadPrintedComparison(supabase, clientId)
+    const selection = parsed.data.selection as MappingSelection
+    const mapping = await saveMapping(supabase, clientId, staffAuthorName(staff), selection, loaded.comparison)
+    // The key figures are worked out and stored BEFORE the answer, so the screen shows the new numbers at
+    // once; the independent AI check (never on a page load) follows after the answer is sent.
+    const changed = await recomputeAfterChoice(supabase, clientId, MEANINGS.map((m) => m.key).filter((k) => selection[k]), loaded)
     after(() => refreshKeyFigures(getSupabaseServerClient(), clientId, 'a key-figure line chosen'))
-    return NextResponse.json({ ok: true, saved: mapping.length })
+    return NextResponse.json({ ok: true, saved: mapping.length, ...(changed ?? {}) })
   } catch (err) {
     if (err instanceof MappingError) return NextResponse.json({ error: err.message }, { status: 422 })
     console.error('[PUT line-mapping]', err instanceof Error ? err.message : 'unknown')
