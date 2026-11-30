@@ -271,8 +271,14 @@ export function loanLinePerson(
   if (party) return directors.find((d) => namesDirector(party, [d])) ?? party
   if (DIRECTOR_ROLE_LINE.test(label) && directors.length === 1) return directors[0]
   if ((OWNER_A_LINE.test(label) || OWNER_ROLE_LINE.test(label)) && owners.length === 1) return owners[0]
+  // The name printed last: "Drawings - Keith", "Loan - Keith" (never "Loan - 2025" or "Loan - Director").
+  const named = NAME_LAST.exec(label)
+  if (named && /[a-z]{2,}/i.test(named[2]) && !DIRECTOR_ROLE_LINE.test(named[2]) && !OWNER_ROLE_LINE.test(named[2]) && !/\b(19|20)\d{2}\b/.test(named[2])) return named[2].trim()
   return null
 }
+
+/** An account line with the name printed last: "Drawings - Keith", "Loan - Keith Example". */
+const NAME_LAST = /^(drawings?|loans?(?: account)?|funds introduced|capital introduced|current account)\s+[-–]\s+(.+)$/i
 
 const round2 = (n: number) => Math.round(n * 100) / 100
 
