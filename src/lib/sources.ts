@@ -153,6 +153,18 @@ export function printedParts(rows: readonly ComparisonRow[], rowIndex: number, c
   }
 }
 
+/** printedParts for the printed total at `source` (its document, page and line), in column `column` of any table. */
+export function printedPartsOf(tables: readonly { rows: readonly ComparisonRow[] }[], column: number, source: CellSource): ReturnType<typeof printedParts> {
+  for (const table of tables) {
+    const k = table.rows.findIndex((r) => {
+      const s = r.cells[column]?.source
+      return !!s && s.documentId === source.documentId && s.page === source.page && s.text === source.text
+    })
+    if (k >= 0) return printedParts(table.rows, k, column)
+  }
+  return null
+}
+
 /** An amount from the ATO account rows: what it adds up, and where to see the rows. */
 export function atoRowsSource(what: string, account: string, rowCount: number, href?: string, extra: Partial<AmountSource> = {}): AmountSource {
   return {
