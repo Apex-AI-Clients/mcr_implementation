@@ -70,8 +70,9 @@ import { predictSbrOutcome } from '@/lib/sbr/predictOutcome'
 import { POST as PREDICT } from '@/app/api/admin/clients/[id]/predict-outcome/route'
 
 /**
- * The predict API refuses a director loan flag the receivable amount contradicts,
- * unless staff give a reason, which it saves with the prediction. Synthetic data only.
+ * The predict API's director loan inputs: the receivable amount, and director
+ * loan at appointment worked out from it (> 0 is Yes), whatever the request or
+ * a stored staff override says. Synthetic data only.
  */
 
 const PARAMS = { params: Promise.resolve({ id: 'client-1' }) }
@@ -79,8 +80,11 @@ const post = (body: unknown) => new NextRequest('http://localhost/x', { method: 
 const BASE = { paymentPlanType: 'upfront', directorLoanAtAppointment: false, practitionerFeeRate: 0.125 }
 
 let upsert: ReturnType<typeof vi.fn>
+/** The saved prediction row the route reads before saving (null: none). */
+let storedPrediction: Record<string, unknown> | null = null
 
 beforeEach(() => {
+  storedPrediction = null
   vi.clearAllMocks()
   vi.spyOn(console, 'error').mockImplementation(() => {})
   vi.spyOn(console, 'log').mockImplementation(() => {})
@@ -97,7 +101,9 @@ beforeEach(() => {
           ? { id: 'client-1', name: 'Example Client', company_details: null }
           : table === 'lodgement_analyses'
             ? { id: 'la-1', document_id: 'doc-1', number_of_late_lodgements: 2, cumulative_days_late: 40, rows: [], analysed_at: '2026-10-01', ica_status: 'verified' }
-            : null,
+            : table === 'sbr_outcome_predictions'
+              ? storedPrediction
+              : null,
     })
     chain.upsert = upsert
     return chain
@@ -123,17 +129,69 @@ describe('POST predict-outcome — the director loan input', () => {
     expect(vi.mocked(predictSbrOutcome).mock.calls[0][0]).toMatchObject({ directorLoanReceivableAmount: 120_000, directorLoanAtAppointment: true })
     expect(body.directorLoan).toMatchObject({ basis: 'gross', amount: 120_000, receivable: 120_000, payable: 40_000, net: 80_000 })
     expect(body.directorLoan.info).toBe('“Owner Funds Introduced” $40,000.00 owed by the company; net $80,000.00 owed to the company')
-    expect(body.directorLoanOverride).toBeNull()
+    expect(body).not.toHaveProperty('directorLoanOverride')
     expect((upsert.mock.calls[0][0] as { input_overrides: unknown }).input_overrides).toBeNull()
   })
 
-  it('never refuses a tick that differs from the amount: it records who changed it and when', async () => {
+  it('uses the value from the amount even when the request sends the opposite, and saves no override', async () => {
+    const res = await PREDICT(post({ ...BASE, directorLoanAtAppointment: false, directorLoanOverrideReason: 'old page' }), PARAMS)
+    expect(res.status).toBe(200)
+    expect(vi.mocked(predictSbrOutcome).mock.calls[0][0]).toMatchObject({ directorLoanReceivableAmount: 120_000, directorLoanAtAppointment: true })
+    const saved = upsert.mock.calls[0][0] as { input_features: Record<string, unknown>; input_overrides: unknown }
+    expect(saved.input_features.directorLoanAtAppointment).toBe(true)
+    expect(saved.input_overrides).toBeNull()
+  })
+
+  it('works it out from the amount when the request sends no flag', async () => {
+    const res = await PREDICT(post({ paymentPlanType: 'upfront', practitionerFeeRate: 0.125 }), PARAMS)
+    expect(res.status).toBe(200)
+    expect(vi.mocked(predictSbrOutcome).mock.calls[0][0]).toMatchObject({ directorLoanAtAppointment: true })
+  })
+
+  it('ignores a stored staff override, drops it from the saved row and keeps any other key', async () => {
+    storedPrediction = {
+      creditors: null,
+      computed_at: '2026-10-20T00:00:00Z',
+      input_overrides: {
+        directorLoanAtAppointment: { value: false, setBy: 'Staff Member', setAt: '2026-10-21T10:00:00Z', amount: 120_000 },
+        otherKey: { kept: true },
+      },
+    }
     const res = await PREDICT(post({ ...BASE, directorLoanAtAppointment: false }), PARAMS)
     expect(res.status).toBe(200)
-    const saved = upsert.mock.calls[0][0] as { input_overrides: { directorLoanAtAppointment: Record<string, unknown> } }
-    expect(saved.input_overrides.directorLoanAtAppointment).toMatchObject({ value: false, amount: 120_000 })
-    expect(typeof saved.input_overrides.directorLoanAtAppointment.setBy).toBe('string')
-    expect(typeof saved.input_overrides.directorLoanAtAppointment.setAt).toBe('string')
+    expect(vi.mocked(predictSbrOutcome).mock.calls[0][0]).toMatchObject({ directorLoanAtAppointment: true })
+    const saved = upsert.mock.calls[0][0] as { input_overrides: Record<string, unknown> | null }
+    expect(saved.input_overrides).toEqual({ otherKey: { kept: true } })
+  })
+
+  it('is No with nothing owed to the company, even when the request and a stored override say Yes', async () => {
+    const loanReceivable = FINANCIALS.loanReceivable
+    FINANCIALS.loanReceivable = { ...loanReceivable, amount: 0, lines: [] }
+    storedPrediction = {
+      creditors: null,
+      computed_at: '2026-10-20T00:00:00Z',
+      input_overrides: { directorLoanAtAppointment: { value: true, setBy: 'Staff Member', setAt: '2026-10-21T10:00:00Z', amount: 0 } },
+    }
+    try {
+      const res = await PREDICT(post({ ...BASE, directorLoanAtAppointment: true }), PARAMS)
+      expect(res.status).toBe(200)
+      expect(vi.mocked(predictSbrOutcome).mock.calls[0][0]).toMatchObject({ directorLoanReceivableAmount: 0, directorLoanAtAppointment: false })
+      expect((upsert.mock.calls[0][0] as { input_overrides: unknown }).input_overrides).toBeNull()
+    } finally {
+      FINANCIALS.loanReceivable = loanReceivable
+    }
+  })
+
+  it('saves no input_overrides when the stored row held only the director loan override', async () => {
+    storedPrediction = {
+      creditors: null,
+      computed_at: '2026-10-20T00:00:00Z',
+      input_overrides: { directorLoanAtAppointment: { value: false, setBy: null, setAt: '2026-10-21T10:00:00Z', amount: 120_000 } },
+    }
+    const res = await PREDICT(post(BASE), PARAMS)
+    expect(res.status).toBe(200)
+    expect(vi.mocked(predictSbrOutcome).mock.calls[0][0]).toMatchObject({ directorLoanAtAppointment: true })
+    expect((upsert.mock.calls[0][0] as { input_overrides: unknown }).input_overrides).toBeNull()
   })
 
   it('asks for the line when a loan line is not identified, never predicting on $0', async () => {

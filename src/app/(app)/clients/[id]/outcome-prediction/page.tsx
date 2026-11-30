@@ -13,14 +13,7 @@ import { mappedCreditorHints, readSavedCreditors } from '@/lib/sbr/creditors'
 import { storedLateLodgements, unparsedDateRows, unparsedDatesMessage } from '@/lib/analysis/config'
 import { DEFAULT_PRACTITIONER_FEE_RATE } from '@/lib/sbr/fees'
 import { applicableStaleReason, isPredictionStale, trainingDataChangedAt, type ImportChange } from '@/lib/sbr/staleness'
-import {
-  dpnNote,
-  inputsChanged,
-  latest,
-  readDirectorLoanOverride,
-  resolveAtoDebt,
-  resolveDirectorLoan,
-} from '@/lib/sbr/inputPrecedence'
+import { dpnNote, inputsChanged, latest, resolveAtoDebt } from '@/lib/sbr/inputPrecedence'
 import type { Json } from '@/types/database'
 import { loadAtoAccounts, loadFactorsSourceNote } from '@/lib/analysis/atoAccount/store'
 import { ATO_ACCOUNT_CREDITOR_ROWS, atoAccountCreditorRows } from '@/lib/sbr/creditors'
@@ -112,31 +105,11 @@ export default async function OutcomePredictionPage({ params }: Props) {
   const savedFeatures = (savedRow?.input_features ?? {}) as Record<string, unknown>
   const savedCreditors = readSavedCreditors(savedRow?.creditors ?? null)
 
-  // The director loan at appointment follows the amount owed to the company,
-  // from the loan lines staff confirmed on the latest balance sheet. Not
-  // identified is said so, never shown as $0 (mapping.ts notIdentified).
-  const loan = loanInput.notIdentified ? null : financials.loanReceivable
+  // The amount owed to the company, from the loan lines staff confirmed on the
+  // latest balance sheet. Director loan at appointment is worked out from it
+  // (> 0 is Yes); no saved value or staff override is read. Not identified is
+  // said so, never shown as $0 (mapping.ts notIdentified).
   const directorLoanValue = loanInput.amount
-  const directorLoanDetected: boolean | null = loan ? directorLoanValue > 0 : null
-  const directorLoanReasoning: string | null = loanInput.notIdentified
-    ? null
-    : !loan
-      ? null
-      : directorLoanValue > 0
-        ? `Loan owed to the company of $${Math.round(directorLoanValue).toLocaleString('en-AU')} on the ${loan.source}: ${loanInput.receivableLines.map((l) => `“${l.label}”`).join(' + ')}.`
-        : `No loan owed to the company on the ${loan.source}.`
-
-  const directorLoan = resolveDirectorLoan(
-    savedRow && typeof savedFeatures.directorLoanAtAppointment === 'boolean' ? savedFeatures.directorLoanAtAppointment : null,
-    readDirectorLoanOverride(savedRow?.input_overrides ?? null),
-    {
-      detected: directorLoanDetected,
-      amount: directorLoanValue,
-      asOf: loan?.asOf ?? null,
-      lines: loanInput.receivableLines.map((l) => l.label),
-      changedAt: latest(confirmedAt('loan_receivable'), printed.builtAt),
-    },
-  )
   const ato = resolveAtoDebt(savedCreditors, savedRow?.computed_at ?? null, {
     amount: debt.amount,
     description: debt.description,
@@ -171,8 +144,6 @@ export default async function OutcomePredictionPage({ params }: Props) {
       return first && last ? `${longDate(first)} – ${longDate(last)}` : null
     })(),
     directorLoanReceivableAmount: directorLoanValue,
-    directorLoanDetected,
-    directorLoanReasoning,
     directorLoanAsOf: loanInput.asOf,
     // "FY2025 balance sheet" / "Current period to 30 Oct 2026": which balance sheet the input is from.
     directorLoanBalanceSheet: bsColumn ? balanceSheetLabel(bsColumn) : null,
@@ -183,7 +154,6 @@ export default async function OutcomePredictionPage({ params }: Props) {
     mappingUrl: `/clients/${id}/financials-comparison/mapping`,
     atoDebtNotIdentified: debt.source === 'ica' ? null : (financials.notIdentified.atoDebt?.message ?? null),
     // Where the page starts: fresh evidence over a stale saved value, with a note.
-    directorLoanInitial: directorLoan,
     atoDebtNote: ato.note,
     dpnNote: dpnNote(savedRow && typeof savedFeatures.dpn === 'boolean' ? savedFeatures.dpn : null, readiness.dpn),
     // The proof each input comes from (shown beside the inputs).
@@ -211,7 +181,6 @@ export default async function OutcomePredictionPage({ params }: Props) {
   // as "Inputs changed — re-run", and not re-run on its own.
   const changed = savedRow
     ? inputsChanged(savedFeatures, savedCreditors?.atoDebt, {
-        directorLoanAtAppointment: directorLoan.value,
         directorLoanReceivableAmount: directorLoanValue,
         dpn: readiness.dpn,
         cumulativeDaysLate: late?.cumulativeDaysLate ?? null,

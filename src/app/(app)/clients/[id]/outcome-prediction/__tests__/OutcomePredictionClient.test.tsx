@@ -392,7 +392,8 @@ describe('director loan ⓘ', () => {
     const panel = screen.getByRole('dialog', { name: 'Where $5,000 comes from' })
     expect(panel.textContent).toContain('Loan - Director')
     expect(panel.querySelector('a')).toBeNull()
-    expect([...panel.querySelectorAll('button')].map((b) => b.textContent)).toEqual(['Copy this line'])
+    // The source viewer: Copy, and its Close icon button; no line to select (no PDF).
+    expect([...panel.querySelectorAll('button')].map((b) => b.textContent || b.getAttribute('aria-label'))).toEqual(['Copy this line', 'Close'])
   })
 })
 
@@ -503,7 +504,7 @@ describe('how the offer figures were calculated', () => {
   })
 })
 
-describe('director loan: fresh balance sheet over a stale saved value', () => {
+describe('director loan: worked out from the amount, never set by staff', () => {
   // $120,000 owed to the company on the balance sheet at 30 Jun 2026.
   const LOAN_AUTO = {
     ...AUTO,
@@ -512,68 +513,57 @@ describe('director loan: fresh balance sheet over a stale saved value', () => {
     directorLoanReasoning: 'Loan owed to the company of $120,000 on the FY2026 balance sheet: “Loan - Related Parties”.',
     directorLoanAsOf: '2026-06-30',
   }
-  const NOTE =
-    'Ticked Yes: the balance sheet at 30 Jun 2026 shows “Loan - Related Parties” $120,000 owed to the company (last prediction said No).'
-  const LABEL = 'Director loan at appointment (from the balance sheet at 30 Jun 2026)'
 
-  it('starts at Yes with the note, names the balance sheet, and asks for a re-run instead of running', () => {
+  it('shows no "Director loan at appointment" tick, caption or note, and keeps the amount input', () => {
+    mockFetch()
+    render(
+      <OutcomePredictionClient
+        clientId="c1"
+        clientName="Example Trading"
+        initialAuto={LOAN_AUTO}
+        initialPrediction={null}
+        readiness={{ ...READY, dpn: null }}
+      />,
+    )
+    // The DPN tick is the only one left.
+    expect(screen.getAllByRole('checkbox').map((c) => c.closest('label')?.textContent)).toEqual(['Director Penalty Notice issued'])
+    expect(screen.queryByRole('checkbox', { name: /Director loan at appointment/ })).toBeNull()
+    expect(document.body.textContent).not.toMatch(/Waiting for the director loan account|Toggle if incorrect|Changed from what the amount says|Changed by /)
+    expect(screen.getByText('Director loan receivable amount (from the balance sheet at 30 Jun 2026)')).toBeTruthy()
+  })
+
+  it('has no "Director loan at appointment" entry in "About the manual inputs"', async () => {
+    mockFetch()
+    render(<OutcomePredictionClient clientId="c1" clientName="Example Trading" initialAuto={LOAN_AUTO} initialPrediction={null} readiness={READY} />)
+    await userEvent.click(screen.getByRole('button', { name: 'What do these inputs mean?' }))
+    const help = screen.getByRole('heading', { name: 'About the manual inputs' }).closest('[role="dialog"]')!
+    expect(help.textContent).toContain('Director Penalty Notice issued')
+    expect(help.textContent).not.toMatch(/Director loan at appointment/)
+  })
+
+  it('asks for a re-run when the amount changed, instead of running', () => {
     const fetchMock = mockFetch()
     render(
       <OutcomePredictionClient
         clientId="c1"
         clientName="Example Trading"
-        initialAuto={{ ...LOAN_AUTO, directorLoanInitial: { value: true, note: NOTE, override: null } }}
-        initialPrediction={{ ...saved(), inputsChanged: ['Director loan at appointment', 'Director loan receivable amount'] }}
+        initialAuto={LOAN_AUTO}
+        initialPrediction={{ ...saved(), inputsChanged: ['Director loan receivable amount'] }}
         readiness={READY}
       />,
     )
-    expect((screen.getByRole('checkbox', { name: LABEL }) as HTMLInputElement).checked).toBe(true)
-    expect(screen.getByText(NOTE)).toBeTruthy()
-    expect(screen.getByText('Director loan receivable amount (from the balance sheet at 30 Jun 2026)')).toBeTruthy()
     expect(screen.getByText('Inputs changed — re-run')).toBeTruthy()
-    expect(screen.getByText(/Director loan at appointment, Director loan receivable amount\. Check the inputs/)).toBeTruthy()
+    expect(screen.getByText(/Director loan receivable amount\. Check the inputs/)).toBeTruthy()
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
-  it("keeps staff's No when their change stands, saying who changed it and when", async () => {
+  it('sends no director loan flag or reason: the server works it out from the amount', async () => {
     const fetchMock = mockFetch()
-    const override = { value: false, setBy: 'Staff Member', setAt: '2026-10-21T10:00:00Z', amount: 120_000 }
-    render(
-      <OutcomePredictionClient
-        clientId="c1"
-        clientName="Example Trading"
-        initialAuto={{ ...LOAN_AUTO, directorLoanInitial: { value: false, note: null, override } }}
-        initialPrediction={{ ...saved(), inputsChanged: [] }}
-        readiness={READY}
-      />,
-    )
-    expect((screen.getByRole('checkbox', { name: LABEL }) as HTMLInputElement).checked).toBe(false)
-    expect(screen.getByText('Changed by Staff Member on 21 Oct 2026')).toBeTruthy()
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
-    expect(bodyOf(fetchMock)).toMatchObject({ directorLoanAtAppointment: false })
-    expect(bodyOf(fetchMock)).not.toHaveProperty('directorLoanOverrideReason')
-  })
-
-  it('lets staff change the tick with a small note: no reason box, no warning, nothing blocked', async () => {
-    const fetchMock = mockFetch()
-    render(
-      <OutcomePredictionClient
-        clientId="c1"
-        clientName="Example Trading"
-        initialAuto={{ ...LOAN_AUTO, directorLoanInitial: { value: true, note: null, override: null } }}
-        initialPrediction={null}
-        readiness={READY}
-      />,
-    )
-    const generate = screen.getByRole('button', { name: /Generate Prediction/ }) as HTMLButtonElement
-    await userEvent.click(screen.getByRole('checkbox', { name: LABEL }))
-    expect(screen.getByText(/Changed from what the amount says/)).toBeTruthy()
-    expect(screen.queryByLabelText(/Reason for keeping/)).toBeNull()
-    expect(screen.queryByRole('alert')).toBeNull()
-    expect(generate.disabled).toBe(false)
-    await userEvent.click(generate)
+    render(<OutcomePredictionClient clientId="c1" clientName="Example Trading" initialAuto={LOAN_AUTO} initialPrediction={null} readiness={READY} />)
+    await userEvent.click(screen.getByRole('button', { name: /Generate Prediction/ }))
     await waitFor(() => expect(fetchMock).toHaveBeenCalled())
-    expect(bodyOf(fetchMock).directorLoanAtAppointment).toBe(false)
+    expect(bodyOf(fetchMock)).not.toHaveProperty('directorLoanAtAppointment')
+    expect(bodyOf(fetchMock)).not.toHaveProperty('directorLoanOverrideReason')
   })
 
   it('does not list the lines owed by the company or the net under the amount', () => {

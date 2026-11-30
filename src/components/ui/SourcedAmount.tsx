@@ -1,16 +1,14 @@
 'use client'
 
-import { useEffect, useId, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
 import Link from 'next/link'
-import { Info } from 'lucide-react'
+import { Copy, Info } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import type { AmountSource, SourceLink } from '@/lib/sources'
+import { SourceViewer } from './SourceViewer'
 
 const AUD = new Intl.NumberFormat('en-AU', { style: 'currency', currency: 'AUD' })
 const AUD_WHOLE = new Intl.NumberFormat('en-AU', { style: 'currency', currency: 'AUD', maximumFractionDigits: 0 })
-
-const PANEL_WIDTH = 340
-const GAP = 6
 
 interface SourcedAmountProps {
   /** The amount; null shows a dash. */
@@ -30,10 +28,9 @@ interface SourcedAmountProps {
  * from: the document, statement, period, page and printed line (or the ATO
  * account rows), the reading rule applied, the sum with the actual numbers
  * for a calculated amount, and a way to see it — "Open PDF at this page",
- * "Show the ATO rows", "Confirm key figures". Hover or click; Escape closes.
+ * "Show the ATO rows", "Confirm key figures". Click for the source viewer (SourceViewer.tsx), with the PDF when there is one.
  *
- * The panel is positioned `fixed` (as Tooltip) so tables with overflow
- * clipping cannot cut it off. Marked `data-sourced` so a test can check that
+ * Marked `data-sourced` so a test can check that
  * no amount on a page is shown without one (test/sourcedAmounts.ts).
  */
 export function SourcedAmount({ value, source, format, text: preformatted, cents = false, className }: SourcedAmountProps) {
@@ -49,42 +46,10 @@ export function SourcedAmount({ value, source, format, text: preformatted, cents
   )
 }
 
-/** The ⓘ and its panel, for an amount shown some other way (a typed input, a tile heading). */
+/** The ⓘ: a click opens the source viewer; nothing on hover. For an amount shown some other way too (a typed input, a tile heading). */
 export function SourceButton({ source, label }: { source: AmountSource; label: string }) {
-  const id = useId()
   const button = useRef<HTMLButtonElement>(null)
-  const panel = useRef<HTMLDivElement>(null)
-  const [position, setPosition] = useState<{ top: number; left: number; above: boolean } | null>(null)
-  const [pinned, setPinned] = useState(false)
-
-  function open() {
-    const rect = button.current?.getBoundingClientRect()
-    if (!rect) return
-    const above = window.innerHeight - rect.bottom < 220
-    setPosition({
-      top: above ? rect.top - GAP : rect.bottom + GAP,
-      left: Math.min(Math.max(GAP, rect.left - PANEL_WIDTH / 2), window.innerWidth - PANEL_WIDTH - GAP),
-      above,
-    })
-  }
-  function close() {
-    setPosition(null)
-    setPinned(false)
-  }
-
-  useEffect(() => {
-    if (!position) return
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && close()
-    const onDown = (e: MouseEvent) => {
-      if (!panel.current?.contains(e.target as Node) && !button.current?.contains(e.target as Node)) close()
-    }
-    document.addEventListener('keydown', onKey)
-    document.addEventListener('mousedown', onDown)
-    return () => {
-      document.removeEventListener('keydown', onKey)
-      document.removeEventListener('mousedown', onDown)
-    }
-  }, [position])
+  const [open, setOpen] = useState(false)
 
   return (
     <>
@@ -92,38 +57,27 @@ export function SourceButton({ source, label }: { source: AmountSource; label: s
         ref={button}
         type="button"
         aria-label={`Where ${label} comes from`}
-        aria-expanded={!!position}
-        aria-controls={id}
-        onMouseEnter={open}
-        onMouseLeave={() => !pinned && setTimeout(() => !panel.current?.matches(':hover') && setPosition(null), 120)}
-        onFocus={open}
+        aria-haspopup="dialog"
+        aria-expanded={open}
         onClick={(e) => {
-          // Inside a clickable row or a link: the ⓘ only opens its panel.
+          // Inside a clickable row or a link: the ⓘ only opens the viewer.
           e.preventDefault()
           e.stopPropagation()
-          if (pinned) close()
-          else {
-            open()
-            setPinned(true)
-          }
+          setOpen(true)
         }}
         className="no-print inline-flex h-3.5 w-3.5 shrink-0 translate-y-[1px] items-center justify-center rounded-full text-foreground/35 transition-colors hover:text-accent focus-visible:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
       >
         <Info className="h-3 w-3" aria-hidden="true" />
       </button>
-      {position && (
-        <div
-          ref={panel}
-          id={id}
-          role="dialog"
-          aria-label={`Where ${label} comes from`}
-          onMouseLeave={() => !pinned && setPosition(null)}
-          style={{ top: position.top, left: position.left, width: PANEL_WIDTH, transform: position.above ? 'translateY(-100%)' : undefined }}
-          className="fixed z-[70] space-y-1.5 whitespace-normal break-words rounded-lg border border-border bg-card px-3 py-2 text-left text-xs font-normal leading-relaxed text-foreground shadow-xl"
-        >
-          <SourceBody source={source} />
-        </div>
-      )}
+      <SourceViewer
+        source={source}
+        label={label}
+        open={open}
+        onClose={() => setOpen(false)}
+        returnFocus={button}
+        renderCopy={(text) => <CopyLine text={text} framed />}
+        renderLink={source.link ? () => <SourceLinkView link={source.link!} /> : undefined}
+      />
     </>
   )
 }
@@ -150,7 +104,7 @@ export function SourceBody({ source }: { source: AmountSource }) {
 }
 
 /** "Copy this line": the printed line exactly as printed, to search the PDF or the ATO export with. */
-function CopyLine({ text }: { text: string }) {
+function CopyLine({ text, framed = false }: { text: string; framed?: boolean }) {
   const [done, setDone] = useState(false)
   return (
     <button
@@ -164,15 +118,19 @@ function CopyLine({ text }: { text: string }) {
           // The browser refused; nothing else to do.
         }
       }}
-      className="no-print text-accent hover:text-accent/80"
+      className={
+        framed
+          ? 'no-print inline-flex h-9 items-center gap-2 rounded-lg border border-border bg-card px-3.5 text-[13px] text-foreground transition-colors hover:bg-surface'
+          : 'no-print text-accent hover:text-accent/80'
+      }
     >
+      {framed && <Copy className="h-[15px] w-[15px]" aria-hidden="true" />}
       {done ? 'Copied' : 'Copy this line'}
     </button>
   )
 }
 
 function SourceLinkView({ link }: { link: SourceLink }) {
-  const [opening, setOpening] = useState(false)
   if (link.kind === 'href') {
     return (
       <Link href={link.href} className="inline-block text-accent hover:text-accent/80">
@@ -180,24 +138,12 @@ function SourceLinkView({ link }: { link: SourceLink }) {
       </Link>
     )
   }
+  // A plain link (no pop-up for a blocker to stop): the route redirects to a
+  // signed link, a few minutes long, shown inline at the page.
+  const href = `/api/admin/documents/${link.documentId}/download?mode=view&redirect=1${link.page ? `&page=${link.page}` : ''}`
   return (
-    <button
-      type="button"
-      disabled={opening}
-      onClick={async () => {
-        setOpening(true)
-        try {
-          // A signed link, a few minutes long, made only when asked for.
-          const res = await fetch(`/api/admin/documents/${link.documentId}/download`)
-          const body = res.ok ? ((await res.json()) as { url?: string }) : null
-          if (body?.url) window.open(`${body.url}${link.page ? `#page=${link.page}` : ''}`, '_blank', 'noopener,noreferrer')
-        } finally {
-          setOpening(false)
-        }
-      }}
-      className="text-accent hover:text-accent/80 disabled:opacity-50"
-    >
+    <a href={href} target="_blank" rel="noopener noreferrer" className="text-accent hover:text-accent/80">
       {link.label ?? (link.page ? 'Open PDF at this page' : 'Open the PDF')}
-    </button>
+    </a>
   )
 }
