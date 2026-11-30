@@ -13,6 +13,7 @@ import { headlineRowsFrom, possibleFrom } from '@/lib/keyFigures/views'
 import { changedFigures } from '@/lib/keyFigures/store'
 import type { ViewerPdf } from '@/lib/pdf/viewerPdf'
 import { SourcedAmount } from '@/components/ui/SourcedAmount'
+import { unsourcedAmounts } from '@/test/sourcedAmounts'
 
 /**
  * Checking AND fixing a key figure in the source viewer, end to end: the real engine plays the server
@@ -102,19 +103,14 @@ function renderPage(initial: MappingEntry[], possible: Partial<Record<Meaning, P
   const entries = initial.map((e) => ({ ...e, rowKey: key(e.label ?? '') }))
   const srv = server(comparison, entries, possible)
   vi.stubGlobal('fetch', srv.fetchStub)
-  const kf = resolveKeyFigures({ comparison, mapping: entries, possible, names: NAMES })
-  render(
-    <HeadlineFiguresTable
-      clientId="client-1"
-      view="table"
-      comparison={comparison}
-      rows={headlineRowsFrom(kf, entries, NO_ICA)}
-      mapping={entries}
-      suggestions={suggestMapping(comparison)}
-      possible={possibleFrom(kf)}
-    />,
-  )
-  return { srv, key, comparison }
+  // The page as the server renders it for these choices; `refresh` re-renders it with the choices as saved so far (router.refresh()).
+  const page = (mapping: MappingEntry[]) => {
+    const kf = resolveKeyFigures({ comparison, mapping, possible, names: NAMES })
+    return <HeadlineFiguresTable clientId="client-1" view="table" comparison={comparison} rows={headlineRowsFrom(kf, mapping, NO_ICA)} mapping={mapping} suggestions={suggestMapping(comparison)} possible={possibleFrom(kf)} />
+  }
+  const { rerender } = render(page(entries))
+  const refresh = () => rerender(page(srv.mapping))
+  return { srv, key, comparison, refresh }
 }
 
 const loanRow = () => document.querySelector('tr[data-row="loan_receivable"]') as HTMLElement
@@ -135,6 +131,109 @@ afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
+})
+
+/** A row's ⓘ for one period: the cell of that column. */
+const cellButton = (row: string, name: string) => {
+  const buttons = within(document.querySelector(`tr[data-row="${row}"]`) as HTMLElement).getAllByRole('button', { name })
+  return buttons[buttons.length - 1]
+}
+
+describe('the viewer stays open until staff close it', () => {
+  it('removing the last line: the page reloads with the figure blank, the pop-up stays, says no line is used, and "+ Add" still works', async () => {
+    const { srv, key, refresh } = renderPage([staff('loan_receivable', '', 'Loan - Director')])
+    const dialog = await openLoan('50')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Remove Loan - Director from Director loan account (Debit)' }))
+    await waitFor(() => expect(srv.calls).toHaveLength(1))
+    expect(srv.calls[0].body).toEqual({ selection: { loan_receivable: { none: true } } })
+
+    // The refreshed page: that figure's cells are blanks now, the ⓘ that opened the pop-up is gone.
+    refresh()
+    expect(within(loanRow()).queryByRole('button', { name: 'Where 50 comes from' })).toBeNull()
+    const now = screen.getByRole('dialog')
+    expect(within(now).getByTestId('no-lines').textContent).toBe('No line is used for this figure now. Point at a line in the PDF to add it.')
+    expect(within(now).queryByRole('button', { name: /^Remove / })).toBeNull()
+
+    // Still the PDF, and "+ Add" still saves and shows the new figure.
+    await userEvent.click(await within(now).findByRole('button', { name: 'Add Drawings - Keith to Director loan account (Debit)' }))
+    await waitFor(() => expect(screen.getByRole('dialog', { name: 'Where 20 comes from' })).toBeTruthy())
+    expect(srv.calls[1].body).toEqual({ selection: { loan_receivable: { rowKeys: [key('Drawings - Keith')] } } })
+    refresh()
+    expect(screen.getByRole('dialog', { name: 'Where 20 comes from' })).toBeTruthy()
+    expect(within(screen.getByRole('dialog')).getByRole('button', { name: 'Remove Drawings - Keith from Director loan account (Debit)' })).toBeTruthy()
+    expect(within(screen.getByRole('dialog')).queryByTestId('no-lines')).toBeNull()
+  })
+
+  it.each([
+    ['Close', async () => userEvent.click(screen.getByRole('button', { name: 'Close' }))],
+    ['Escape', async () => userEvent.keyboard('{Escape}')],
+    ['the backdrop', async () => userEvent.click(screen.getByTestId('source-viewer-backdrop'))],
+  ])('closes only on %s, and focus goes to the figure ⓘ that is on the page now', async (_name, close) => {
+    const { srv, refresh } = renderPage([staff('loan_receivable', '', 'Loan - Director')])
+    const dialog = await openLoan('50')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Remove Loan - Director from Director loan account (Debit)' }))
+    await waitFor(() => expect(srv.calls).toHaveLength(1))
+    refresh()
+    refresh()
+    expect(screen.getByRole('dialog')).toBeTruthy()
+    await close()
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    // The ⓘ that opened it was replaced by the blank cell's; focus is on that one.
+    expect(document.activeElement).toBe(cellButton('loan_receivable', 'Where — comes from'))
+  })
+
+  it('focus goes back to the ⓘ that opened it while that ⓘ is still on the page', async () => {
+    renderPage([staff('loan_receivable', '', 'Loan - Director')])
+    await openLoan('50')
+    const opener = cellButton('loan_receivable', 'Where 50 comes from')
+    await userEvent.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(document.activeElement).toBe(opener)
+  })
+})
+
+describe('a blank cell of a key figure', () => {
+  it('has an ⓘ that opens the editable viewer for that period, with the PDF; the ATO balance dash and every amount stay sourced', async () => {
+    renderPage([staff('loan_receivable', '', 'Loan - Director')])
+    // The credit side prints nothing in any year: every cell is a dash with an ⓘ.
+    const payable = document.querySelector('tr[data-row="loan_payable"]') as HTMLElement
+    expect(payable.querySelectorAll('[data-sourced="yes"]')).toHaveLength(3)
+    await userEvent.click(cellButton('loan_payable', 'Where — comes from'))
+    const dialog = screen.getByRole('dialog', { name: 'Where — comes from' })
+    expect(within(dialog).getByRole('heading', { level: 2, name: /Loan account director \(Credit\)/ })).toBeTruthy()
+    expect(within(dialog).getByTestId('no-lines').textContent).toBe('No line is used for this figure now. Point at a line in the PDF to add it.')
+    await waitFor(() => expect(load).toHaveBeenCalledWith('sep2025'))
+    expect(await within(dialog).findByRole('button', { name: 'Add Drawings - Keith to Loan account director (Credit)' })).toBeTruthy()
+    expect(within(dialog).getByRole('link', { name: 'Download PDF' })).toBeTruthy()
+    await userEvent.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    // The ATO balance is not a key figure: its dash has no ⓘ. And no amount is shown without a source.
+    expect(within(document.querySelector('tr[data-row="ica"]') as HTMLElement).queryByRole('button')).toBeNull()
+    expect(unsourcedAmounts(document.body)).toEqual([])
+  })
+
+  it('in the cards view too: the dash in the latest line and in the year list each open it', async () => {
+    const comparison = buildPrintedComparison([doc('fy2024', fy(2024)), doc('fy2025', fy(2025)), doc('sep2025', current)])
+    const entries = [staff('loan_receivable', comparison.tables.flatMap((t) => t.rows).find((x) => x.label === 'Loan - Director')!.key, 'Loan - Director')]
+    const kf = resolveKeyFigures({ comparison, mapping: entries, possible: {}, names: NAMES })
+    vi.stubGlobal('fetch', vi.fn())
+    render(<HeadlineFiguresTable clientId="client-1" view="cards" comparison={comparison} rows={headlineRowsFrom(kf, entries, NO_ICA)} mapping={entries} suggestions={suggestMapping(comparison)} possible={possibleFrom(kf)} />)
+    const card = document.querySelector('[data-card="loan_payable"]') as HTMLElement
+    const buttons = within(card).getAllByRole('button', { name: 'Where — comes from' })
+    expect(buttons).toHaveLength(4)
+    await userEvent.click(buttons[0])
+    expect(within(screen.getByRole('dialog')).getByTestId('no-lines')).toBeTruthy()
+  })
+
+  it('an ⓘ with an editable figure but no page to save it stays a read-only pop-up of its own', async () => {
+    const source = { from: ['Net profit', 'Profit and loss: no printed line.'], edit: { meaning: 'net_profit' as const, column: 'FY2025' } }
+    render(<SourcedAmount value={null} source={source} />)
+    await userEvent.click(screen.getByRole('button', { name: 'Where — comes from' }))
+    const dialog = screen.getByRole('dialog')
+    expect(within(dialog).queryByTestId('no-lines')).toBeNull()
+    await userEvent.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  })
 })
 
 describe('fixing a key figure in the source viewer', () => {

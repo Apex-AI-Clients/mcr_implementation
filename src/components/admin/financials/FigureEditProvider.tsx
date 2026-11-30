@@ -1,8 +1,9 @@
 'use client'
 
-import { useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useRouter } from 'next/navigation'
-import { SourceEditorContext, type EditOutcome, type FigureEditState, type SourceEditor } from '@/components/ui/SourceEditor'
+import { SourceEditorContext, type EditOutcome, type FigureEditState, type OpenViewer, type SourceEditor } from '@/components/ui/SourceEditor'
+import { SourceViewer } from '@/components/ui/SourceViewer'
 import type { PrintedComparison } from '@/lib/printed/compare'
 import { formatPrinted } from '@/lib/printed/csv'
 import { MEANING, type Meaning } from '@/lib/printed/meanings'
@@ -19,6 +20,9 @@ import type { ChangedFigures, FigureChoice } from '@/lib/keyFigures/store'
  * (from the PDF or a possible line), say a possible line is not a loan account. Each change is saved
  * for every year, the server works the figures out before it answers, and the answer rebuilds the
  * figure's source for the viewer; the page then reloads so the cards and the table match.
+ *
+ * The viewer of an editable figure is held HERE, not by the ⓘ that opened it: a reload can turn a cell into
+ * a "—" (the last line removed) and unmount its ⓘ, and the pop-up must stay until staff close it.
  */
 
 const LOAN_SIDES: Meaning[] = ['loan_receivable', 'loan_payable']
@@ -50,6 +54,28 @@ export function FigureEditProvider({ clientId, comparison, rows, mapping, possib
   const router = useRouter()
   // The server's latest answer; dropped once the page reloads with the same facts.
   const [answered, setAnswered] = useState<Answered>(NOTHING)
+  // The one open viewer: what was asked for, and whether it is open (it stays mounted while it fades out).
+  const [viewer, setViewer] = useState<{ id: number; request: OpenViewer } | null>(null)
+  const [viewerOpen, setViewerOpen] = useState(false)
+  const requested = useRef<OpenViewer | null>(null)
+  const openViewer = useCallback((request: OpenViewer) => {
+    requested.current = request
+    setViewer((v) => ({ id: (v?.id ?? 0) + 1, request }))
+    setViewerOpen(true)
+  }, [])
+  // Focus goes back to the ⓘ that opened it while it exists; else the same figure's ⓘ for that period; else the figure's card or row.
+  const returnFocus = useCallback((): HTMLElement | null => {
+    const request = requested.current
+    if (!request) return null
+    if (request.opener?.isConnected) return request.opener
+    const at = request.source.edit
+    if (!at) return null
+    const same = document.querySelector<HTMLElement>(`[data-figure-source="${at.meaning}|${at.column}"]`)
+    if (same) return same
+    const holder = document.querySelector<HTMLElement>(`[data-card="${at.meaning}"], [data-row="${at.meaning}"]`)
+    return holder?.querySelector<HTMLElement>('button, a[href]') ?? null
+  }, [])
+
   const [props, setProps] = useState({ mapping, possible, rows })
   if (props.mapping !== mapping || props.possible !== possible || props.rows !== rows) {
     setProps({ mapping, possible, rows })
@@ -111,6 +137,7 @@ export function FigureEditProvider({ clientId, comparison, rows, mapping, possib
     const put = (edit: SourceEdit, selection: MappingSelection) => send(edit, `/api/admin/clients/${clientId}/line-mapping`, { method: 'PUT', body: JSON.stringify({ selection }) })
 
     return {
+      open: openViewer,
       state: (edit) => (rows.some((r) => r.meaning === edit.meaning) ? stateFor(edit.meaning, answered) : null),
       rowKeyOf: (source) => rowKeyOfSource(comparison.tables, source),
       candidates: (edit) => printedCandidates(comparison, MEANING[edit.meaning].statement),
@@ -143,7 +170,23 @@ export function FigureEditProvider({ clientId, comparison, rows, mapping, possib
 
       dismiss: (edit, rowKey) => send(edit, `/api/admin/clients/${clientId}/line-dismissals`, { method: 'POST', body: JSON.stringify({ meaning: edit.meaning, rowKey }) }),
     }
-  }, [answered, clientId, comparison, confirmUrl, mapping, possible, rows, router])
+  }, [answered, clientId, comparison, confirmUrl, mapping, possible, rows, router, openViewer])
 
-  return <SourceEditorContext.Provider value={editor}>{children}</SourceEditorContext.Provider>
+  return (
+    <SourceEditorContext.Provider value={editor}>
+      {children}
+      {viewer && (
+        <SourceViewer
+          key={viewer.id}
+          source={viewer.request.source}
+          label={viewer.request.label}
+          open={viewerOpen}
+          onClose={() => setViewerOpen(false)}
+          returnFocus={returnFocus}
+          renderCopy={viewer.request.renderCopy}
+          renderLink={viewer.request.renderLink}
+        />
+      )}
+    </SourceEditorContext.Provider>
+  )
 }

@@ -13,7 +13,7 @@ import type { MappingEntry } from '@/lib/printed/mapping'
 import type { PrintedComparison } from '@/lib/printed/compare'
 import { BEING_PREPARED, type HeadlineRow, type LineStatus } from '@/lib/printed/headline'
 import type { AmountSource } from '@/lib/sources'
-import { figureCellSource } from '@/lib/keyFigures/figureSource'
+import { figureBlankSource, figureCellSource } from '@/lib/keyFigures/figureSource'
 import type { Suggestions } from '@/lib/printed/dictionary'
 import type { PossibleLine } from '@/lib/printed/autoMapping'
 import { audBalance } from '@/lib/ica/types'
@@ -123,9 +123,7 @@ export function HeadlineFiguresTable({ clientId, basePath = `/clients/${clientId
                         {BEING_PREPARED}
                       </span>
                     ) : cell.kind === 'blank' ? (
-                      <span className="text-foreground/40" title={cell.why ?? undefined}>
-                        —
-                      </span>
+                      <BlankCell row={row} cell={cell} comparison={comparison} i={i} keyFigures={keyFigures} />
                     ) : cell.kind === 'ica' ? (
                       <SourcedAmount value={cell.cell.value} format={(v) => audBalance(Math.round(v * 100))} source={icaSource(cell.cell, basePath)} />
                     ) : (
@@ -224,6 +222,18 @@ export function valueSource(row: HeadlineRow, cell: Extract<HeadlineRow['cells']
 }
 
 /**
+ * A "—": no line is used for this figure (or nothing is printed that year). A key figure's dash keeps an ⓘ that opens
+ * the editable viewer for that period, so staff can add a line from the PDF later; the ATO balance's dash stays plain.
+ */
+function BlankCell({ row, cell, comparison, i, keyFigures }: { row: HeadlineRow; cell: Extract<HeadlineRow['cells'][number], { kind: 'blank' }>; comparison: PrintedComparison; i: number; keyFigures: string }) {
+  return (
+    <span className="text-foreground/40" title={cell.why ?? undefined}>
+      {row.meaning ? <SourcedAmount value={null} source={figureBlankSource(row.meaning, comparison, i, keyFigures)} /> : '—'}
+    </span>
+  )
+}
+
+/**
  * The card's top bar (29 Nov 2026): the attention colour ONLY when staff need to act (the current
  * period has no figure and possible lines wait); green when the figure has lines; the ATO balance
  * accent; otherwise plain (nothing printed, nothing to do).
@@ -268,9 +278,7 @@ function HeadlineCards({
               {BEING_PREPARED}
             </span>
           ) : c.kind === 'blank' ? (
-            <span className="text-foreground/40" title={c.why ?? undefined}>
-              —
-            </span>
+            <BlankCell row={row} cell={c} comparison={comparison} i={i} keyFigures={keyFigures} />
           ) : c.kind === 'ica' ? (
             <SourcedAmount value={c.cell.value} format={(v) => audBalance(Math.round(v * 100))} source={icaSource(c.cell, basePath)} />
           ) : (

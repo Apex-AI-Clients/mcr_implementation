@@ -1,11 +1,12 @@
 'use client'
 
-import { useRef, useState } from 'react'
+import { useContext, useRef, useState } from 'react'
 import Link from 'next/link'
 import { Copy, Info } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import type { AmountSource, SourceLink } from '@/lib/sources'
 import { SourceViewer } from './SourceViewer'
+import { SourceEditorContext } from './SourceEditor'
 
 const AUD = new Intl.NumberFormat('en-AU', { style: 'currency', currency: 'AUD' })
 const AUD_WHOLE = new Intl.NumberFormat('en-AU', { style: 'currency', currency: 'AUD', maximumFractionDigits: 0 })
@@ -46,10 +47,18 @@ export function SourcedAmount({ value, source, format, text: preformatted, cents
   )
 }
 
-/** The ⓘ: a click opens the source viewer; nothing on hover. For an amount shown some other way too (a typed input, a tile heading). */
+/**
+ * The ⓘ: a click opens the source viewer; nothing on hover. For an amount shown some other way too (a typed input, a tile heading).
+ * An editable key figure (source.edit, on a page that provides a SourceEditor) is opened by the page, which holds the viewer, so it
+ * stays open when a reload turns this cell into a "—" and this ⓘ unmounts. Any other amount keeps its viewer here.
+ */
 export function SourceButton({ source, label }: { source: AmountSource; label: string }) {
   const button = useRef<HTMLButtonElement>(null)
   const [open, setOpen] = useState(false)
+  const editor = useContext(SourceEditorContext)
+  const lifted = !!editor && !!source.edit
+  const renderCopy = (text: string) => <CopyLine text={text} framed />
+  const renderLink = source.link ? () => <SourceLinkView link={source.link!} /> : undefined
 
   return (
     <>
@@ -59,25 +68,19 @@ export function SourceButton({ source, label }: { source: AmountSource; label: s
         aria-label={`Where ${label} comes from`}
         aria-haspopup="dialog"
         aria-expanded={open}
+        data-figure-source={source.edit ? `${source.edit.meaning}|${source.edit.column}` : undefined}
         onClick={(e) => {
           // Inside a clickable row or a link: the ⓘ only opens the viewer.
           e.preventDefault()
           e.stopPropagation()
-          setOpen(true)
+          if (lifted) editor.open({ source, label, opener: button.current, renderCopy, renderLink })
+          else setOpen(true)
         }}
         className="no-print inline-flex h-3.5 w-3.5 shrink-0 translate-y-[1px] items-center justify-center rounded-full text-foreground/35 transition-colors hover:text-accent focus-visible:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
       >
         <Info className="h-3 w-3" aria-hidden="true" />
       </button>
-      <SourceViewer
-        source={source}
-        label={label}
-        open={open}
-        onClose={() => setOpen(false)}
-        returnFocus={button}
-        renderCopy={(text) => <CopyLine text={text} framed />}
-        renderLink={source.link ? () => <SourceLinkView link={source.link!} /> : undefined}
-      />
+      {!lifted && <SourceViewer source={source} label={label} open={open} onClose={() => setOpen(false)} returnFocus={button} renderCopy={renderCopy} renderLink={renderLink} />}
     </>
   )
 }
