@@ -168,11 +168,13 @@ describe('readiness and the DPN factor', () => {
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
-  it('shows the DPN factor read-only, with where it came from, and never sends it', async () => {
+  it('shows the DPN factor as a disabled tick, with where it came from, and never sends it', async () => {
     const fetchMock = mockFetch()
-    render(<OutcomePredictionClient clientId="c1" clientName="Example Trading" initialAuto={AUTO} initialPrediction={null} readiness={READY} />)
-    expect(screen.queryByRole('checkbox', { name: /Director Penalty Notice issued/ })).toBeNull()
-    expect(screen.getByText('1 notice read (PAYG withholding).')).toBeTruthy()
+    render(<OutcomePredictionClient clientId="c1" clientName="Example Trading" initialAuto={AUTO} initialPrediction={null} readiness={{ ...READY, dpnNotices: 1 }} />)
+    const box = screen.getByRole('checkbox', { name: 'Director Penalty Notice issued' }) as HTMLInputElement
+    expect(box.checked).toBe(true)
+    expect(box.disabled).toBe(true)
+    expect(screen.getByText('From 1 uploaded notice')).toBeTruthy()
     await userEvent.click(screen.getByRole('button', { name: /Generate Prediction/ }))
     await waitFor(() => expect(fetchMock).toHaveBeenCalled())
     expect(bodyOf(fetchMock)).not.toHaveProperty('dpn')
@@ -392,7 +394,8 @@ describe('director loan ⓘ', () => {
     const panel = screen.getByRole('dialog', { name: 'Where $5,000 comes from' })
     expect(panel.textContent).toContain('Loan - Director')
     expect(panel.querySelector('a')).toBeNull()
-    expect([...panel.querySelectorAll('button')].map((b) => b.textContent)).toEqual(['Copy this line'])
+    // The source viewer: Copy, and its Close icon button; no line to select (no PDF).
+    expect([...panel.querySelectorAll('button')].map((b) => b.textContent || b.getAttribute('aria-label'))).toEqual(['Copy this line', 'Close'])
   })
 })
 
@@ -405,44 +408,57 @@ describe('calculation steps', () => {
   })
 })
 
-describe('director penalty notice not on file', () => {
-  const NOTHING_ON_FILE = { canPredict: true, waitingFor: [], dpn: null, dpnDetail: '' }
+describe('Director Penalty Notice: an automatic tick from the client file (30 Nov 2026)', () => {
+  const tick = () => screen.getByRole('checkbox', { name: 'Director Penalty Notice issued' }) as HTMLInputElement
 
-  it('lets staff tick it, and sends their answer', async () => {
-    const fetchMock = mockFetch()
-    render(
-      <OutcomePredictionClient
-        clientId="c1"
-        clientName="Example Trading"
-        initialAuto={AUTO}
-        initialPrediction={null}
-        readiness={NOTHING_ON_FILE}
-      />,
-    )
-    const box = screen.getByRole('checkbox', { name: 'Director Penalty Notice issued' }) as HTMLInputElement
-    expect(box.checked).toBe(false)
-    const button = screen.getByRole('button', { name: /Generate Prediction/ }) as HTMLButtonElement
-    expect(button.disabled).toBe(false)
-    await userEvent.click(box)
-    await userEvent.click(button)
-    await waitFor(() => expect(fetchMock).toHaveBeenCalled())
-    expect(bodyOf(fetchMock).dpn).toBe(true)
+  it('is not in the Manual inputs box, which keeps Payment approach and the practitioner fee', () => {
+    mockFetch()
+    render(<OutcomePredictionClient clientId="c1" clientName="Example Trading" initialAuto={AUTO} initialPrediction={null} readiness={{ ...READY, dpnNotices: 2 }} />)
+    const manual = screen.getByRole('heading', { name: 'Manual inputs' }).parentElement!.parentElement!
+    expect(manual.textContent).not.toMatch(/Director Penalty Notice/)
+    expect(manual.textContent).toContain('Payment approach')
+    expect(manual.textContent).toContain('SBR practitioner fee')
+    expect(manual.textContent).toContain('Choose how this client will pay and the practitioner fee.')
+    expect(manual.querySelector('input[type="checkbox"]')).toBeNull()
+    expect(tick().closest('[data-testid="dpn-auto"]')).not.toBeNull()
   })
 
-  it('sends No when left unticked', async () => {
+  it('is ticked and disabled when notices are uploaded, with their count', () => {
+    mockFetch()
+    render(<OutcomePredictionClient clientId="c1" clientName="Example Trading" initialAuto={AUTO} initialPrediction={null} readiness={{ ...READY, dpnNotices: 2 }} />)
+    expect(tick().checked).toBe(true)
+    expect(tick().disabled).toBe(true)
+    expect(screen.getByText('From 2 uploaded notices')).toBeTruthy()
+  })
+
+  it('is unticked and disabled when no notices are uploaded, and when "none issued" is ticked on the client page', () => {
+    mockFetch()
+    render(<OutcomePredictionClient clientId="c1" clientName="Example Trading" initialAuto={AUTO} initialPrediction={null} readiness={{ canPredict: true, waitingFor: [], dpn: null, dpnNotices: 0 }} />)
+    expect(tick().checked).toBe(false)
+    expect(tick().disabled).toBe(true)
+    expect(screen.getByText('No notices uploaded')).toBeTruthy()
+    cleanup()
+    render(<OutcomePredictionClient clientId="c1" clientName="Example Trading" initialAuto={AUTO} initialPrediction={null} readiness={{ canPredict: true, waitingFor: [], dpn: false, dpnNotices: 0 }} />)
+    expect(tick().checked).toBe(false)
+  })
+
+  it('cannot be changed, and the request never sends dpn', async () => {
     const fetchMock = mockFetch()
-    render(
-      <OutcomePredictionClient
-        clientId="c1"
-        clientName="Example Trading"
-        initialAuto={AUTO}
-        initialPrediction={null}
-        readiness={NOTHING_ON_FILE}
-      />,
-    )
+    render(<OutcomePredictionClient clientId="c1" clientName="Example Trading" initialAuto={AUTO} initialPrediction={null} readiness={{ canPredict: true, waitingFor: [], dpn: null, dpnNotices: 0 }} />)
+    await userEvent.click(tick())
+    expect(tick().checked).toBe(false)
     await userEvent.click(screen.getByRole('button', { name: /Generate Prediction/ }))
     await waitFor(() => expect(fetchMock).toHaveBeenCalled())
-    expect(bodyOf(fetchMock).dpn).toBe(false)
+    expect(bodyOf(fetchMock)).not.toHaveProperty('dpn')
+  })
+
+  it('has no DPN entry in "About the manual inputs"', async () => {
+    mockFetch()
+    render(<OutcomePredictionClient clientId="c1" clientName="Example Trading" initialAuto={AUTO} initialPrediction={null} readiness={READY} />)
+    await userEvent.click(screen.getByRole('button', { name: 'What do these inputs mean?' }))
+    const help = screen.getByRole('heading', { name: 'About the manual inputs' }).closest('[role="dialog"]')!
+    expect(help.textContent).not.toMatch(/historically correlates|No director penalty notice has been issued/)
+    expect(help.textContent).toContain('Payment approach')
   })
 })
 
@@ -503,7 +519,7 @@ describe('how the offer figures were calculated', () => {
   })
 })
 
-describe('director loan: fresh balance sheet over a stale saved value', () => {
+describe('director loan: worked out from the amount, never set by staff', () => {
   // $120,000 owed to the company on the balance sheet at 30 Jun 2026.
   const LOAN_AUTO = {
     ...AUTO,
@@ -512,68 +528,58 @@ describe('director loan: fresh balance sheet over a stale saved value', () => {
     directorLoanReasoning: 'Loan owed to the company of $120,000 on the FY2026 balance sheet: “Loan - Related Parties”.',
     directorLoanAsOf: '2026-06-30',
   }
-  const NOTE =
-    'Ticked Yes: the balance sheet at 30 Jun 2026 shows “Loan - Related Parties” $120,000 owed to the company (last prediction said No).'
-  const LABEL = 'Director loan at appointment (from the balance sheet at 30 Jun 2026)'
 
-  it('starts at Yes with the note, names the balance sheet, and asks for a re-run instead of running', () => {
+  it('shows no "Director loan at appointment" tick, caption or note, and keeps the amount input', () => {
+    mockFetch()
+    render(
+      <OutcomePredictionClient
+        clientId="c1"
+        clientName="Example Trading"
+        initialAuto={LOAN_AUTO}
+        initialPrediction={null}
+        readiness={{ ...READY, dpn: null }}
+      />,
+    )
+    // The only checkbox left is the automatic, disabled DPN tick.
+    expect(screen.getAllByRole('checkbox').map((c) => c.closest('label')?.textContent)).toEqual(['Director Penalty Notice issued'])
+    expect((screen.getByRole('checkbox') as HTMLInputElement).disabled).toBe(true)
+    expect(screen.queryByRole('checkbox', { name: /Director loan at appointment/ })).toBeNull()
+    expect(document.body.textContent).not.toMatch(/Waiting for the director loan account|Toggle if incorrect|Changed from what the amount says|Changed by /)
+    expect(screen.getByText('Director loan receivable amount (from the balance sheet at 30 Jun 2026)')).toBeTruthy()
+  })
+
+  it('has no "Director loan at appointment" entry in "About the manual inputs"', async () => {
+    mockFetch()
+    render(<OutcomePredictionClient clientId="c1" clientName="Example Trading" initialAuto={LOAN_AUTO} initialPrediction={null} readiness={READY} />)
+    await userEvent.click(screen.getByRole('button', { name: 'What do these inputs mean?' }))
+    const help = screen.getByRole('heading', { name: 'About the manual inputs' }).closest('[role="dialog"]')!
+    expect(help.textContent).not.toMatch(/historically correlates/)
+    expect(help.textContent).not.toMatch(/Director loan at appointment/)
+  })
+
+  it('asks for a re-run when the amount changed, instead of running', () => {
     const fetchMock = mockFetch()
     render(
       <OutcomePredictionClient
         clientId="c1"
         clientName="Example Trading"
-        initialAuto={{ ...LOAN_AUTO, directorLoanInitial: { value: true, note: NOTE, override: null } }}
-        initialPrediction={{ ...saved(), inputsChanged: ['Director loan at appointment', 'Director loan receivable amount'] }}
+        initialAuto={LOAN_AUTO}
+        initialPrediction={{ ...saved(), inputsChanged: ['Director loan receivable amount'] }}
         readiness={READY}
       />,
     )
-    expect((screen.getByRole('checkbox', { name: LABEL }) as HTMLInputElement).checked).toBe(true)
-    expect(screen.getByText(NOTE)).toBeTruthy()
-    expect(screen.getByText('Director loan receivable amount (from the balance sheet at 30 Jun 2026)')).toBeTruthy()
     expect(screen.getByText('Inputs changed — re-run')).toBeTruthy()
-    expect(screen.getByText(/Director loan at appointment, Director loan receivable amount\. Check the inputs/)).toBeTruthy()
+    expect(screen.getByText(/Director loan receivable amount\. Check the inputs/)).toBeTruthy()
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
-  it("keeps staff's No when their change stands, saying who changed it and when", async () => {
+  it('sends no director loan flag or reason: the server works it out from the amount', async () => {
     const fetchMock = mockFetch()
-    const override = { value: false, setBy: 'Staff Member', setAt: '2026-10-21T10:00:00Z', amount: 120_000 }
-    render(
-      <OutcomePredictionClient
-        clientId="c1"
-        clientName="Example Trading"
-        initialAuto={{ ...LOAN_AUTO, directorLoanInitial: { value: false, note: null, override } }}
-        initialPrediction={{ ...saved(), inputsChanged: [] }}
-        readiness={READY}
-      />,
-    )
-    expect((screen.getByRole('checkbox', { name: LABEL }) as HTMLInputElement).checked).toBe(false)
-    expect(screen.getByText('Changed by Staff Member on 21 Oct 2026')).toBeTruthy()
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
-    expect(bodyOf(fetchMock)).toMatchObject({ directorLoanAtAppointment: false })
-    expect(bodyOf(fetchMock)).not.toHaveProperty('directorLoanOverrideReason')
-  })
-
-  it('lets staff change the tick with a small note: no reason box, no warning, nothing blocked', async () => {
-    const fetchMock = mockFetch()
-    render(
-      <OutcomePredictionClient
-        clientId="c1"
-        clientName="Example Trading"
-        initialAuto={{ ...LOAN_AUTO, directorLoanInitial: { value: true, note: null, override: null } }}
-        initialPrediction={null}
-        readiness={READY}
-      />,
-    )
-    const generate = screen.getByRole('button', { name: /Generate Prediction/ }) as HTMLButtonElement
-    await userEvent.click(screen.getByRole('checkbox', { name: LABEL }))
-    expect(screen.getByText(/Changed from what the amount says/)).toBeTruthy()
-    expect(screen.queryByLabelText(/Reason for keeping/)).toBeNull()
-    expect(screen.queryByRole('alert')).toBeNull()
-    expect(generate.disabled).toBe(false)
-    await userEvent.click(generate)
+    render(<OutcomePredictionClient clientId="c1" clientName="Example Trading" initialAuto={LOAN_AUTO} initialPrediction={null} readiness={READY} />)
+    await userEvent.click(screen.getByRole('button', { name: /Generate Prediction/ }))
     await waitFor(() => expect(fetchMock).toHaveBeenCalled())
-    expect(bodyOf(fetchMock).directorLoanAtAppointment).toBe(false)
+    expect(bodyOf(fetchMock)).not.toHaveProperty('directorLoanAtAppointment')
+    expect(bodyOf(fetchMock)).not.toHaveProperty('directorLoanOverrideReason')
   })
 
   it('does not list the lines owed by the company or the net under the amount', () => {
@@ -719,3 +725,123 @@ describe('Creditors in the SBR — the other ATO accounts (setting on)', () => {
   })
 })
 
+
+
+describe('Finalise and Unlock (30 Nov 2026)', () => {
+  const FINAL = { finalised: true, finalisedAt: '2026-11-02T01:00:00Z', finalisedBy: 'Gabby', unlockedAt: null, unlockedBy: null }
+  const OPEN = { finalised: false, finalisedAt: null, finalisedBy: null, unlockedAt: null, unlockedBy: null }
+  const frozen = () => saved({ inputsChanged: [] })
+
+  function finaliseFetch(next: Record<string, unknown>, status = 200) {
+    const fetchMock = vi.fn(async () => ({ ok: status < 400, status, json: async () => (status < 400 ? { ok: true, ...next } : next) }))
+    vi.stubGlobal('fetch', fetchMock)
+    vi.stubGlobal('confirm', vi.fn(() => true))
+    return fetchMock
+  }
+
+  it('finalised: shows who and when, the saved figures, and does not re-run on its own', async () => {
+    const fetchMock = mockFetch()
+    render(<OutcomePredictionClient clientId="c1" clientName="Example Trading" initialAuto={AUTO} initialPrediction={frozen()} initialFinalisation={FINAL} readiness={READY} />)
+    expect(screen.getByTestId('finalised-banner').textContent).toMatch(/Finalised by Gabby on /)
+    expect(screen.getByTestId('finalised-summary').textContent).toContain('38.4c')
+    expect(screen.queryByRole('button', { name: /Generate Prediction/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: /Re-run/ })).toBeNull()
+    await new Promise((r) => setTimeout(r, 20))
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('finalised: the inputs are disabled, and show what the prediction ran with', () => {
+    mockFetch()
+    const withFeatures = { ...frozen(), inputFeatures: { dpn: true, paymentPlanType: 'plan', directorLoanAtAppointment: false, cumulativeDaysLate: 111, numberOfLateLodgements: 3, daysSinceLastPayment: 77, directorLoanReceivableAmount: 0 } }
+    render(
+      <OutcomePredictionClient
+        clientId="c1"
+        clientName="Example Trading"
+        initialAuto={AUTO}
+        initialPrediction={withFeatures}
+        initialFinalisation={FINAL}
+        // The file now says No notice; the frozen prediction said Yes.
+        readiness={{ canPredict: true, waitingFor: [], dpn: false }}
+      />,
+    )
+    for (const radio of screen.getAllByRole('radio')) expect(radio.matches(':disabled')).toBe(true)
+    expect((screen.getByLabelText('Creditor 1 name') as HTMLInputElement).disabled).toBe(true)
+    expect((screen.getByLabelText('ATO debt') as HTMLInputElement).disabled).toBe(true)
+    expect((screen.getByRole('button', { name: 'Add creditor' }) as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByRole('checkbox', { name: 'Director Penalty Notice issued' }) as HTMLInputElement).checked).toBe(true)
+    expect(document.body.textContent).toContain('111')
+  })
+
+  it('finalised: hides the stale and changed-input banners that would offer a re-run', () => {
+    mockFetch()
+    render(
+      <OutcomePredictionClient
+        clientId="c1"
+        clientName="Example Trading"
+        initialAuto={AUTO}
+        initialPrediction={saved({ stale: true, inputsChanged: ['Cumulative days late'] })}
+        initialFinalisation={FINAL}
+        readiness={READY}
+      />,
+    )
+    expect(screen.queryByText('New historical data added — re-run')).toBeNull()
+    expect(screen.queryByText('Inputs changed — re-run')).toBeNull()
+  })
+
+  it('not finalised: offers Finalise, and finalising posts the action and locks the page', async () => {
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.endsWith('/finalise')) return { ok: true, status: 200, json: async () => ({ ok: true, ...FINAL }) }
+      return { ok: false, status: 500, json: async () => ({ error: 'stub' }) }
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    vi.stubGlobal('confirm', vi.fn(() => true))
+    render(<OutcomePredictionClient clientId="c1" clientName="Example Trading" initialAuto={AUTO} initialPrediction={frozen()} initialFinalisation={OPEN} readiness={READY} />)
+    await userEvent.click(screen.getByRole('button', { name: /^Finalise/ }))
+    await waitFor(() => expect(screen.getByTestId('finalised-banner').textContent).toMatch(/Finalised by Gabby/))
+    const call = fetchMock.mock.calls.find((c) => String(c[0]).endsWith('/predict-outcome/finalise')) as unknown as [string, { body: string }]
+    expect(JSON.parse(call[1].body)).toEqual({ action: 'finalise' })
+    for (const radio of screen.getAllByRole('radio')) expect(radio.matches(':disabled')).toBe(true)
+  })
+
+  it('does not offer Finalise with nothing saved', () => {
+    mockFetch()
+    render(<OutcomePredictionClient clientId="c1" clientName="Example Trading" initialAuto={AUTO} initialPrediction={null} readiness={READY} />)
+    expect(screen.queryByRole('button', { name: /^Finalise/ })).toBeNull()
+  })
+
+  it('shows the error when finalising is refused', async () => {
+    finaliseFetch({ error: 'There is no saved prediction to finalise. Run it first.' }, 409)
+    render(<OutcomePredictionClient clientId="c1" clientName="Example Trading" initialAuto={AUTO} initialPrediction={saved({ inputsChanged: ['Cumulative days late'] })} initialFinalisation={OPEN} readiness={READY} />)
+    await userEvent.click(screen.getByRole('button', { name: /^Finalise/ }))
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('no saved prediction'))
+  })
+
+  it('Unlock: posts the action, enables the inputs again, and re-running is allowed', async () => {
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.endsWith('/finalise')) {
+        return { ok: true, status: 200, json: async () => ({ ok: true, finalised: false, finalisedAt: FINAL.finalisedAt, finalisedBy: 'Gabby', unlockedAt: '2026-11-03T01:00:00Z', unlockedBy: 'Nikita' }) }
+      }
+      return { ok: false, status: 500, json: async () => ({ error: 'stub' }) }
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    vi.stubGlobal('confirm', vi.fn(() => true))
+    render(<OutcomePredictionClient clientId="c1" clientName="Example Trading" initialAuto={AUTO} initialPrediction={frozen()} initialFinalisation={FINAL} readiness={READY} />)
+    await userEvent.click(screen.getByRole('button', { name: /Unlock/ }))
+    await waitFor(() => expect(screen.queryByTestId('finalised-banner')).toBeNull())
+    const call = fetchMock.mock.calls.find((c) => String(c[0]).endsWith('/predict-outcome/finalise')) as unknown as [string, { body: string }]
+    expect(JSON.parse(call[1].body)).toEqual({ action: 'unlock' })
+    expect(screen.getByText(/Unlocked by Nikita on /)).toBeTruthy()
+    for (const radio of screen.getAllByRole('radio')) expect(radio.matches(':disabled')).toBe(false)
+    await userEvent.click(screen.getByRole('button', { name: /Generate Prediction/ }))
+    await waitFor(() => expect(fetchMock.mock.calls.some((c) => String(c[0]).endsWith('/predict-outcome'))).toBe(true))
+  })
+
+  it('does nothing when the confirmation is declined', async () => {
+    const fetchMock = mockFetch()
+    vi.stubGlobal('confirm', vi.fn(() => false))
+    render(<OutcomePredictionClient clientId="c1" clientName="Example Trading" initialAuto={AUTO} initialPrediction={frozen()} initialFinalisation={FINAL} readiness={READY} />)
+    await userEvent.click(screen.getByRole('button', { name: /Unlock/ }))
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(screen.getByTestId('finalised-banner')).toBeTruthy()
+  })
+})

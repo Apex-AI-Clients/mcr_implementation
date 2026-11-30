@@ -143,25 +143,9 @@ function DocumentRow({
   onDeleted: () => void
   readOnly: boolean
 }) {
-  const [downloading, setDownloading] = useState(false)
   const [showDeleteModal, setShowDeleteModal] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [deleteError, setDeleteError] = useState('')
-
-  async function handleDownload() {
-    setDownloading(true)
-    try {
-      const res = await fetch(`/api/admin/documents/${doc.id}/download`)
-      if (res.ok) {
-        const { url } = await res.json()
-        window.open(url, '_blank')
-      }
-    } catch {
-      // Silently fail
-    } finally {
-      setDownloading(false)
-    }
-  }
 
   async function handleDelete() {
     setDeleting(true)
@@ -194,14 +178,15 @@ function DocumentRow({
           <span className="text-xs text-foreground/70 truncate">{doc.originalFilename}</span>
           <div className="flex items-center gap-2 shrink-0">
             <span className="text-xs text-foreground/40">{formatBytes(doc.fileSizeBytes)}</span>
-            <button
-              onClick={handleDownload}
-              disabled={downloading}
-              className="text-accent hover:text-accent/80 transition-colors disabled:opacity-50"
+            {/* A plain link (no pop-up for a blocker to stop): the route redirects to a signed download. */}
+            <a
+              href={`/api/admin/documents/${doc.id}/download?redirect=1`}
+              className="text-accent hover:text-accent/80 transition-colors"
               title="Download"
+              aria-label="Download"
             >
               <Download className="h-3.5 w-3.5" />
-            </button>
+            </a>
             {!readOnly && (
               <button
                 type="button"

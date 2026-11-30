@@ -115,6 +115,8 @@ export interface Readiness {
   waitingFor: string[]
   /** The prediction's DPN factor: never a default. Null until it is known. */
   dpn: boolean | null
+  /** How many notices are uploaded (shown beside the DPN tick on the prediction page). */
+  dpnNotices?: number
 }
 
 const shortDate = (iso: string) => dateText(iso)
@@ -288,5 +290,6 @@ export function computeReadiness(input: ReadinessInput): Readiness {
     // Yes if any notice is on file; No if staff ticked "none issued"; null
     // otherwise, and staff answer on the prediction page.
     dpn: input.dpn.notices.length > 0 ? true : input.dpn.noneIssued ? false : null,
+    dpnNotices: input.dpn.notices.length,
   }
 }

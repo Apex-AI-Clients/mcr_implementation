@@ -13,20 +13,14 @@ import { mappedCreditorHints, readSavedCreditors } from '@/lib/sbr/creditors'
 import { storedLateLodgements, unparsedDateRows, unparsedDatesMessage } from '@/lib/analysis/config'
 import { DEFAULT_PRACTITIONER_FEE_RATE } from '@/lib/sbr/fees'
 import { applicableStaleReason, isPredictionStale, trainingDataChangedAt, type ImportChange } from '@/lib/sbr/staleness'
-import {
-  dpnNote,
-  inputsChanged,
-  latest,
-  readDirectorLoanOverride,
-  resolveAtoDebt,
-  resolveDirectorLoan,
-} from '@/lib/sbr/inputPrecedence'
+import { dpnNote, inputsChanged, latest, resolveAtoDebt } from '@/lib/sbr/inputPrecedence'
 import type { Json } from '@/types/database'
 import { loadAtoAccounts, loadFactorsSourceNote } from '@/lib/analysis/atoAccount/store'
 import { ATO_ACCOUNT_CREDITOR_ROWS, atoAccountCreditorRows } from '@/lib/sbr/creditors'
 import { badgeText } from '@/lib/ica/view'
 import { loadDpnNoticeFigures } from '@/lib/dpn/loadNoticeFigures'
 import { sydneyToday } from '@/lib/dpn/view'
+import { finaliseState, isPredictionFinalised } from '@/lib/sbr/finalise'
 
 
 export const dynamic = 'force-dynamic'
@@ -88,7 +82,7 @@ export default async function OutcomePredictionPage({ params }: Props) {
   // reads them and works nothing out itself. The same result the predict route reads.
   const keyFigures = (await keyFiguresFor(supabase, id, await loadKeyFigureInputs(supabase, id, { loaded: printed }))).result
   const financials = keyFigures.detail.financials
-  // The loan account figures the predict route uses (sbr/directorLoan.ts): gross by default.
+  // The loan account figures the predict route uses (sbr/directorLoan.ts): Debit less Credit (net), never below $0.
   const loanInput = keyFigures.detail.directorLoan
   const bsColumn = financials.balanceSheet?.column ?? null
 
@@ -112,31 +106,11 @@ export default async function OutcomePredictionPage({ params }: Props) {
   const savedFeatures = (savedRow?.input_features ?? {}) as Record<string, unknown>
   const savedCreditors = readSavedCreditors(savedRow?.creditors ?? null)
 
-  // The director loan at appointment follows the amount owed to the company,
-  // from the loan lines staff confirmed on the latest balance sheet. Not
-  // identified is said so, never shown as $0 (mapping.ts notIdentified).
-  const loan = loanInput.notIdentified ? null : financials.loanReceivable
+  // The amount owed to the company, from the loan lines staff confirmed on the
+  // latest balance sheet. Director loan at appointment is worked out from it
+  // (> 0 is Yes); no saved value or staff override is read. Not identified is
+  // said so, never shown as $0 (mapping.ts notIdentified).
   const directorLoanValue = loanInput.amount
-  const directorLoanDetected: boolean | null = loan ? directorLoanValue > 0 : null
-  const directorLoanReasoning: string | null = loanInput.notIdentified
-    ? null
-    : !loan
-      ? null
-      : directorLoanValue > 0
-        ? `Loan owed to the company of $${Math.round(directorLoanValue).toLocaleString('en-AU')} on the ${loan.source}: ${loanInput.receivableLines.map((l) => `“${l.label}”`).join(' + ')}.`
-        : `No loan owed to the company on the ${loan.source}.`
-
-  const directorLoan = resolveDirectorLoan(
-    savedRow && typeof savedFeatures.directorLoanAtAppointment === 'boolean' ? savedFeatures.directorLoanAtAppointment : null,
-    readDirectorLoanOverride(savedRow?.input_overrides ?? null),
-    {
-      detected: directorLoanDetected,
-      amount: directorLoanValue,
-      asOf: loan?.asOf ?? null,
-      lines: loanInput.receivableLines.map((l) => l.label),
-      changedAt: latest(confirmedAt('loan_receivable'), printed.builtAt),
-    },
-  )
   const ato = resolveAtoDebt(savedCreditors, savedRow?.computed_at ?? null, {
     amount: debt.amount,
     description: debt.description,
@@ -171,8 +145,6 @@ export default async function OutcomePredictionPage({ params }: Props) {
       return first && last ? `${longDate(first)} – ${longDate(last)}` : null
     })(),
     directorLoanReceivableAmount: directorLoanValue,
-    directorLoanDetected,
-    directorLoanReasoning,
     directorLoanAsOf: loanInput.asOf,
     // "FY2025 balance sheet" / "Current period to 30 Oct 2026": which balance sheet the input is from.
     directorLoanBalanceSheet: bsColumn ? balanceSheetLabel(bsColumn) : null,
@@ -185,9 +157,9 @@ export default async function OutcomePredictionPage({ params }: Props) {
     mappingUrl: `/clients/${id}/financials-comparison/mapping`,
     atoDebtNotIdentified: debt.source === 'ica' ? null : (financials.notIdentified.atoDebt?.message ?? null),
     // Where the page starts: fresh evidence over a stale saved value, with a note.
-    directorLoanInitial: directorLoan,
     atoDebtNote: ato.note,
-    dpnNote: dpnNote(savedRow && typeof savedFeatures.dpn === 'boolean' ? savedFeatures.dpn : null, readiness.dpn),
+    // DPN is Yes only when notices are uploaded (readiness.ts), otherwise No.
+    dpnNote: dpnNote(savedRow && typeof savedFeatures.dpn === 'boolean' ? savedFeatures.dpn : null, readiness.dpn === true),
     // The proof each input comes from (shown beside the inputs).
     proofs: {
       atoAccount:
@@ -213,9 +185,8 @@ export default async function OutcomePredictionPage({ params }: Props) {
   // as "Inputs changed — re-run", and not re-run on its own.
   const changed = savedRow
     ? inputsChanged(savedFeatures, savedCreditors?.atoDebt, {
-        directorLoanAtAppointment: directorLoan.value,
         directorLoanReceivableAmount: directorLoanValue,
-        dpn: readiness.dpn,
+        dpn: readiness.dpn === true,
         cumulativeDaysLate: late?.cumulativeDaysLate ?? null,
         numberOfLateLodgements: late?.numberOfLateLodgements ?? null,
         daysSinceLastPayment: initialAuto.daysSinceLastPayment,
@@ -232,11 +203,13 @@ export default async function OutcomePredictionPage({ params }: Props) {
         readiness={{
           canPredict: readiness.canPredict,
           waitingFor: readiness.waitingFor,
-          dpn: readiness.dpn,
+          dpn: readiness.dpn === true,
+          dpnNotices: readiness.dpnNotices,
           dpnDetail: dpnItem?.detail ?? '',
         }}
+        initialFinalisation={cached.data ? finaliseState(cached.data) : null}
         initialAuto={{ ...initialAuto, atoAccountRows }}
-        initialPrediction={cached.data ? { ...serialiseCachedPrediction(cached.data, changedAt, lodgement.data?.analysed_at ?? null), inputsChanged: changed } : null}
+        initialPrediction={cached.data ? { ...serialiseCachedPrediction(cached.data, changedAt, lodgement.data?.analysed_at ?? null), inputsChanged: isPredictionFinalised(cached.data) ? [] : changed } : null}
       />
     </div>
   )
@@ -251,6 +224,7 @@ interface CachedRow {
   training_set_size: number
   computed_at: string
   practitioner_fee_rate?: number | null
+  total_creditor_amount?: number | null
   /** Why it must not be used (0050), e.g. computed on unreadable ATO dates. */
   stale_reason?: string | null
 }
@@ -265,6 +239,7 @@ function serialiseCachedPrediction(row: CachedRow, changedAt: string | null, lod
     trainingSetSize: row.training_set_size,
     computedAt: row.computed_at,
     practitionerFeeRate: Number(row.practitioner_fee_rate ?? DEFAULT_PRACTITIONER_FEE_RATE),
+    totalCreditorAmount: row.total_creditor_amount != null ? Number(row.total_creditor_amount) : null,
     stale: isPredictionStale(row.computed_at, changedAt),
     staleReason: applicableStaleReason(row.stale_reason, row.computed_at, lodgementAnalysedAt),
   }

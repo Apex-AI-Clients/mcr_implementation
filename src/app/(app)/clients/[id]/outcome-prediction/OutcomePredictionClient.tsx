@@ -16,11 +16,13 @@ import {
   HelpCircle,
   Info,
   Landmark,
+  Lock,
   Minus,
   Plus,
   RefreshCw,
   Target,
   TrendingUp,
+  Unlock,
   Wallet,
   X,
 } from 'lucide-react'
@@ -29,7 +31,9 @@ import { Button } from '@/components/ui/Button'
 import { Card } from '@/components/ui/Card'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { ExportPdfButton } from '@/components/admin/ExportPdfButton'
-import { cn, formatDateRelative } from '@/lib/utils'
+import { cn, formatDate, formatDateRelative } from '@/lib/utils'
+import { fetchWithTimeout } from '@/lib/fetchWithTimeout'
+import type { FinaliseState } from '@/lib/sbr/finalise'
 import {
   DEFAULT_PRACTITIONER_FEE_RATE,
   MAX_PRACTITIONER_FEE_RATE,
@@ -45,13 +49,7 @@ import { LATE_LODGEMENT_RULE, LATE_LODGEMENT_SCOPE } from '@/lib/analysis/config
 import { dateField } from '@/lib/dates'
 import { VerifiedBadge } from '@/components/admin/ica/IcaParts'
 import { NotCountedLines } from '@/components/admin/financials/keyFigures/NotCountedLines'
-import {
-  directorLoanLabel,
-  changedNote,
-  directorLoanFromAmount,
-  type DirectorLoanOverride,
-  type ResolvedDirectorLoan,
-} from '@/lib/sbr/inputPrecedence'
+import { directorLoanLabel, directorLoanFromAmount } from '@/lib/sbr/inputPrecedence'
 import {
   CREDITOR_LABEL_MAX,
   MAX_CREDITOR_ROWS,
@@ -81,16 +79,15 @@ interface InitialAuto {
   /** Loans on the balance sheet not counted (outside lenders, lines the AI or staff left out): collapsed, neutral. */
   notCountedLoans?: { rowKey: string; label: string; value: number | null; column: string | null; why: string }[]
   directorLoanReceivableAmount: number
-  directorLoanDetected: boolean | null
-  directorLoanReasoning: string | null
+  /** No longer shown (Director loan at appointment follows the amount); accepted from older callers. */
+  directorLoanDetected?: boolean | null
+  directorLoanReasoning?: string | null
   /** The balance sheet the director loan inputs come from (ISO), for their labels. */
   directorLoanAsOf?: string | null
   /** The balance sheet the input is from: "FY2025 balance sheet", "Current period to 30 Oct 2026". */
   directorLoanBalanceSheet?: string | null
   /** The same figure for every balance sheet on file, oldest first: shown, never used. */
   directorLoanYears?: DirectorLoanYear[]
-  /** Where the checkbox starts: fresh evidence over a stale saved value (inputPrecedence.ts). */
-  directorLoanInitial?: ResolvedDirectorLoan
   /** Why the ATO debt staff typed last time was replaced, when it was. */
   atoDebtNote?: string | null
   /** The loan account figures: gross, payable, net, lines, and why it is not identified (sbr/directorLoan.ts). */
@@ -99,7 +96,7 @@ interface InitialAuto {
   mappingUrl?: string
   /** The balance sheet prints an ATO line nobody mapped, and the ATO debt would come from it. */
   atoDebtNotIdentified?: string | null
-  /** Why the DPN answer differs from the last prediction, when it does. */
+  /** Why the DPN answer differs from the last prediction, when it does (shown beside the DPN tick). */
   dpnNote?: string | null
   creditorAmount: number | null
   /** Where the automatic creditor amount comes from, e.g. "ATO account statement, 26 Sep 2026". */
@@ -142,16 +139,20 @@ interface CachedSummary {
   staleReason?: string | null
   /** Inputs the current evidence contradicts (inputPrecedence.ts); empty when none. */
   inputsChanged?: string[]
+  /** The creditor total the offer was sized on, as saved (for the finalised summary). */
+  totalCreditorAmount?: number | null
 }
 
 /** What the prediction is waiting for, and the DPN factor, from readiness.ts. */
 interface PredictionReadiness {
   canPredict: boolean
   waitingFor: string[]
-  /** Yes if any notice is on file; No only if staff ticked "none issued"; null until known. */
+  /** The DPN factor: Yes only when notices are uploaded, otherwise No (the client file, never typed here). */
   dpn: boolean | null
-  /** Where the DPN answer comes from, in a line. */
-  dpnDetail: string
+  /** How many notices are uploaded (readiness.ts). */
+  dpnNotices?: number
+  /** Where the DPN answer comes from, in a line (no longer shown; kept for older callers). */
+  dpnDetail?: string
 }
 
 interface Props {
@@ -159,6 +160,8 @@ interface Props {
   clientName: string
   initialAuto: InitialAuto
   initialPrediction: CachedSummary | null
+  /** Finalised / unlocked, who and when (input_overrides.finalise); null with no saved prediction. */
+  initialFinalisation?: FinaliseState | null
   readiness: PredictionReadiness
   /** "Factors come from Activity statement 002 (latest upload); this client also has: …" — only with two or more. */
   factorsSource?: string | null
@@ -180,8 +183,6 @@ interface FullPrediction extends SbrPrediction {
   }
   /** The balance sheet the director loan inputs come from (ISO). */
   directorLoanAsOf?: string | null
-  /** Staff's change to the tick: who and when. */
-  directorLoanOverride?: DirectorLoanOverride | null
   /** The loan account figures behind the input. */
   directorLoan?: DirectorLoanInput
   /** Past cases left out because they are this client's own record. */
@@ -309,13 +310,13 @@ export function headlineExplanations(
   return { offer, discount, cents }
 }
 
-/** The director loan input's source: the printed lines owed to the company (sbr/directorLoan.ts). */
+/** The director loan input's source: the Debit lines, less the Credit lines on the net basis (sbr/directorLoan.ts). */
 // No link inside this ⓘ (27 Nov 2026: its "Open PDF" / "Confirm key figures" link confused Gabby); it only says where the figure is printed.
 function directorLoanSource(loan: DirectorLoanInput | undefined, amount: number): AmountSource {
   if (!loan) return { from: ['Director loan receivable amount', 'The loan lines confirmed on the latest balance sheet.'] }
   const source: AmountSource = {
     ...printedLinesSource(
-      `Director loan receivable amount (owed to the company${loan.basis === 'net' ? ', net of what the company owes' : ''})`,
+      `Director loan receivable amount (${loan.basis === 'net' ? 'Debit less Credit' : 'owed to the company'})`,
       `${loan.source ?? 'Latest balance sheet'}`,
       loan.receivableLines,
       loan.receivable,
@@ -326,7 +327,7 @@ function directorLoanSource(loan: DirectorLoanInput | undefined, amount: number)
     return { from: ['Director loan receivable amount (owed to the company)', loan.note] }
   }
   return loan.basis === 'net'
-    ? { ...source, calculation: `${formatAudCents(loan.receivable)} owed to the company − ${formatAudCents(loan.payable)} owed by it = ${formatAudCents(amount)}` }
+    ? { ...source, calculation: `Debit ${formatAudCents(loan.receivable)} less credit ${formatAudCents(loan.payable)} = ${formatAudCents(amount)}${loan.net < 0 ? ' (credit is more than debit, so $0)' : ''}` }
     : source
 }
 
@@ -436,15 +437,12 @@ function extractCachedInput(
   cached: CachedSummary | null,
 ): {
   paymentPlanType: 'plan' | 'upfront'
-  directorLoanAtAppointment: boolean
 } | null {
   if (!cached) return null
   const f = cached.inputFeatures
   const ppt = f.paymentPlanType
   return {
     paymentPlanType: ppt === 'plan' ? 'plan' : 'upfront',
-    directorLoanAtAppointment:
-      typeof f.directorLoanAtAppointment === 'boolean' ? f.directorLoanAtAppointment : false,
   }
 }
 
@@ -453,31 +451,39 @@ export function OutcomePredictionClient({
   clientName,
   initialAuto,
   initialPrediction,
+  initialFinalisation = null,
   readiness,
   factorsSource = null,
 }: Props) {
   const cachedInputs = extractCachedInput(initialPrediction)
 
-  const [auto] = useState<InitialAuto>(initialAuto)
-  // Set from what is on file (readiness.ts) when anything is: notices mean
-  // Yes, the "none issued" tick means No. With neither, staff tick it here
-  // (unticked = No), kept from the last prediction.
-  const dpnFromFile = readiness.dpn !== null
-  const [dpnManual, setDpnManual] = useState<boolean>(initialPrediction?.inputFeatures.dpn === true)
-  const dpn = readiness.dpn ?? dpnManual
+  // Finalised: the saved prediction is frozen and the inputs are read-only (input_overrides.finalise).
+  const [fin, setFin] = useState<FinaliseState | null>(initialFinalisation)
+  const finalised = fin?.finalised === true
+  const finalisedRef = useRef(finalised)
+  const [finBusy, setFinBusy] = useState(false)
+  const [finError, setFinError] = useState<string | null>(null)
+
+  const [autoLive] = useState<InitialAuto>(initialAuto)
+  const [prediction, setPrediction] = useState<FullPrediction | null>(null)
+  // The inputs the frozen prediction ran with, not what the file says now.
+  const savedFeatures = ((prediction?.inputFeatures ?? initialPrediction?.inputFeatures) as Record<string, unknown> | undefined) ?? null
+  const auto = finalised && savedFeatures ? frozenAuto(autoLive, savedFeatures) : autoLive
+  // From the client file only: notices uploaded = Yes, otherwise No. Shown as a tick staff cannot change.
+  const dpn = finalised && savedFeatures ? savedFeatures.dpn === true : readiness.dpn === true
+  const dpnSource = finalised
+    ? 'As saved with the finalised prediction'
+    : (readiness.dpnNotices ?? 0) > 0
+      ? `From ${readiness.dpnNotices} uploaded notice${readiness.dpnNotices === 1 ? '' : 's'}`
+      : readiness.dpn === true
+        ? 'From the uploaded notices'
+        : 'No notices uploaded'
   const [notReady, setNotReady] = useState<string[]>(readiness.canPredict ? [] : readiness.waitingFor)
   const [paymentPlanType, setPaymentPlanType] = useState<'plan' | 'upfront'>(
     cachedInputs?.paymentPlanType ?? 'upfront',
   )
-  const [directorLoanAtAppointment, setDirectorLoanAtAppointment] = useState(
-    // Fresh balance-sheet evidence over a stale saved value (inputPrecedence.ts);
-    // the saved value when the evidence does not contradict it.
-    initialAuto.directorLoanInitial?.value ??
-      cachedInputs?.directorLoanAtAppointment ??
-      initialAuto.directorLoanDetected === true,
-  )
-  // The tick follows the amount owed to the company; a change is staff's, saved with who and when.
-  const directorLoanChanged = directorLoanAtAppointment !== directorLoanFromAmount(initialAuto.directorLoanReceivableAmount)
+  // Not set by staff: worked out from the amount owed to the company (the server does the same).
+  const directorLoanAtAppointment = directorLoanFromAmount(auto.directorLoanReceivableAmount)
   // A loan line the statements print that nobody mapped: Predict asks for it (never a silent $0).
   const loanNotIdentified = initialAuto.directorLoan?.notIdentified ?? null
   const inputsChanged = initialPrediction?.inputsChanged ?? []
@@ -517,7 +523,6 @@ export function OutcomePredictionClient({
     initialPrediction?.practitionerFeeRate ?? DEFAULT_PRACTITIONER_FEE_RATE,
   )
 
-  const [prediction, setPrediction] = useState<FullPrediction | null>(null)
   const [running, setRunning] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [missing, setMissing] = useState<MissingPrereq[]>([])
@@ -538,6 +543,8 @@ export function OutcomePredictionClient({
     notReady.length === 0
 
   async function runPrediction() {
+    // A finalised prediction is never re-run or re-saved (the route refuses too).
+    if (finalisedRef.current) return
     setRunning(true)
     setError(null)
     setMissing([])
@@ -547,11 +554,8 @@ export function OutcomePredictionClient({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           paymentPlanType,
-          directorLoanAtAppointment,
           practitionerFeeRate: feeRate ?? DEFAULT_PRACTITIONER_FEE_RATE,
           ...(creditorOverride !== undefined ? { creditorAmount: creditorOverride } : {}),
-          // Only when nothing is on file; the server ignores it otherwise.
-          ...(dpnFromFile ? {} : { dpn: dpnManual }),
           creditors: creditorRows.map((r) => ({
             label: r.label.trim().slice(0, CREDITOR_LABEL_MAX),
             amount: parseAmount(r.amountText),
@@ -580,6 +584,42 @@ export function OutcomePredictionClient({
     }
   }
 
+  async function changeFinalisation(action: 'finalise' | 'unlock') {
+    const ok = window.confirm(
+      action === 'finalise'
+        ? 'Finalise this prediction? It is frozen, with its inputs read-only, until it is unlocked.'
+        : 'Unlock this prediction so its inputs can be changed and it can be re-run?',
+    )
+    if (!ok) return
+    setFinBusy(true)
+    setFinError(null)
+    try {
+      const res = await fetchWithTimeout(`/api/admin/clients/${clientId}/predict-outcome/finalise`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action }),
+      }, 30_000)
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        setFinError(data.error ?? 'Something went wrong. Please try again.')
+        return
+      }
+      const next: FinaliseState = {
+        finalised: data.finalised === true,
+        finalisedAt: data.finalisedAt ?? null,
+        finalisedBy: data.finalisedBy ?? null,
+        unlockedAt: data.unlockedAt ?? null,
+        unlockedBy: data.unlockedBy ?? null,
+      }
+      finalisedRef.current = next.finalised
+      setFin(next)
+    } catch (err) {
+      setFinError(err instanceof Error && err.name === 'TimeoutError' ? err.message : 'Could not reach the server. Please try again.')
+    } finally {
+      setFinBusy(false)
+    }
+  }
+
   // On mount: if there's a cached prediction, hydrate the full payload (the DB
   // cache only stores the summary — the comparable cases + breakdown have to
   // be recomputed). This is fast (~10ms server-side) and idempotent.
@@ -588,6 +628,7 @@ export function OutcomePredictionClient({
   const hydrated = useRef(false)
   useEffect(() => {
     if (hydrated.current) return
+    if (finalisedRef.current) return
     if (!initialPrediction || initialPrediction.stale || initialPrediction.staleReason) return
     // Inputs the evidence now contradicts: staff check them and re-run.
     if (inputsChanged.length > 0) return
@@ -638,14 +679,26 @@ export function OutcomePredictionClient({
               </button>
               <ExportPdfButton targetId="print-root" fileName={`${clientName}_sbr_outcome_prediction`} />
               <ExportButton prediction={prediction} clientName={clientName} />
-              <Button variant="ghost" size="sm" onClick={runPrediction} loading={running}>
-                <RefreshCw className="h-3.5 w-3.5" />
-                Re-run
-              </Button>
+              {!finalised && (
+                <Button variant="ghost" size="sm" onClick={runPrediction} loading={running}>
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  Re-run
+                </Button>
+              )}
             </div>
           )}
         </div>
       </div>
+
+      <FinalisationBar
+        state={fin}
+        // Something saved to freeze: a prediction just run, or the saved one (not one that must not be used).
+        canFinalise={Boolean(prediction) || Boolean(initialPrediction && !initialPrediction.staleReason)}
+        busy={finBusy || running}
+        saving={finBusy}
+        error={finError}
+        onChange={changeFinalisation}
+      />
 
       {error && (
         <div className="rounded-lg border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive">
@@ -653,7 +706,7 @@ export function OutcomePredictionClient({
         </div>
       )}
 
-      {initialPrediction?.staleReason && !prediction && (
+      {!finalised && initialPrediction?.staleReason && !prediction && (
         <Card className="border-destructive/30 bg-destructive/5">
           <div role="alert" className="flex flex-wrap items-start justify-between gap-3">
             <div className="flex items-start gap-3">
@@ -673,7 +726,7 @@ export function OutcomePredictionClient({
         </Card>
       )}
 
-      {initialPrediction?.stale && !initialPrediction.staleReason && !prediction && (
+      {!finalised && initialPrediction?.stale && !initialPrediction.staleReason && !prediction && (
         <Card className="border-warning/30 bg-warning/5">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="flex items-start gap-3">
@@ -697,7 +750,7 @@ export function OutcomePredictionClient({
         </Card>
       )}
 
-      {inputsChanged.length > 0 && initialPrediction && !initialPrediction.staleReason && !prediction && (
+      {!finalised && inputsChanged.length > 0 && initialPrediction && !initialPrediction.staleReason && !prediction && (
         <Card className="border-warning/30 bg-warning/5">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="flex items-start gap-3">
@@ -791,14 +844,11 @@ export function OutcomePredictionClient({
           clientId={clientId}
           auto={auto}
           dpn={dpn}
-          dpnDetail={readiness.dpnDetail}
-          dpnFromFile={dpnFromFile}
-          setDpnManual={setDpnManual}
+          dpnSource={dpnSource}
+          locked={finalised}
           paymentPlanType={paymentPlanType}
           setPaymentPlanType={setPaymentPlanType}
           directorLoanAtAppointment={directorLoanAtAppointment}
-          setDirectorLoanAtAppointment={setDirectorLoanAtAppointment}
-          directorLoanChanged={directorLoanChanged}
           collapsed={inputsCollapsed}
           onToggleCollapsed={() => setInputsCollapsed((v) => !v)}
           onGenerate={runPrediction}
@@ -815,6 +865,10 @@ export function OutcomePredictionClient({
           setFeeRate={setFeeRate}
         />
       </div>
+
+      {finalised && !prediction && initialPrediction && !initialPrediction.staleReason && (
+        <FinalisedSummary saved={initialPrediction} />
+      )}
 
       {prediction && (
         <>
@@ -914,17 +968,16 @@ function PrereqMissingBlock({
 interface InputPanelProps {
   clientId: string
   auto: InitialAuto
+  /** Director Penalty Notice issued: from the client file, shown as a tick staff cannot change. */
   dpn: boolean
-  dpnDetail: string
-  /** True when notices or the "none issued" tick set the answer; false: staff tick it here. */
-  dpnFromFile: boolean
-  setDpnManual: (v: boolean) => void
+  /** Where it comes from, in a line ("From 2 uploaded notices"). */
+  dpnSource: string
+  /** Finalised: every input is read-only and Generate is gone. */
+  locked: boolean
   paymentPlanType: 'plan' | 'upfront'
   setPaymentPlanType: (v: 'plan' | 'upfront') => void
+  /** Worked out from the receivable amount (> 0 is Yes); shown, not set. */
   directorLoanAtAppointment: boolean
-  setDirectorLoanAtAppointment: (v: boolean) => void
-  /** Staff have changed the tick from what the amount says. */
-  directorLoanChanged: boolean
   collapsed: boolean
   onToggleCollapsed: () => void
   onGenerate: () => void
@@ -946,14 +999,11 @@ function InputPanel(props: InputPanelProps) {
     clientId,
     auto,
     dpn,
-    dpnDetail,
-    dpnFromFile,
-    setDpnManual,
+    dpnSource,
+    locked,
     paymentPlanType,
     setPaymentPlanType,
     directorLoanAtAppointment,
-    setDirectorLoanAtAppointment,
-    directorLoanChanged,
     collapsed,
     onToggleCollapsed,
     onGenerate,
@@ -981,7 +1031,7 @@ function InputPanel(props: InputPanelProps) {
             <span className="text-foreground/30"> · </span>
             <span className="text-foreground capitalize">{paymentPlanType}</span>
             <span className="text-foreground/30"> · </span>
-            Director loan at appointment:{' '}
+            Director loan at appointment (from the amount):{' '}
             <span className="text-foreground">{directorLoanAtAppointment ? 'Yes' : 'No'}</span>
             <span className="text-foreground/30"> · </span>
             Practitioner fee:{' '}
@@ -1001,7 +1051,7 @@ function InputPanel(props: InputPanelProps) {
             onClick={onToggleCollapsed}
             className="no-print text-xs text-accent hover:text-accent/80"
           >
-            Edit inputs
+            {locked ? 'View inputs' : 'Edit inputs'}
           </button>
         </div>
       </Card>
@@ -1053,6 +1103,14 @@ function InputPanel(props: InputPanelProps) {
               }
               missing={auto.daysSinceLastPayment == null}
             />
+            <div data-testid="dpn-auto" className="rounded-lg border border-border bg-surface/30 px-3 py-2">
+              <label className="flex items-center gap-2 text-xs text-foreground/80">
+                <input type="checkbox" checked={dpn} readOnly disabled className="accent-accent" />
+                Director Penalty Notice issued
+              </label>
+              <p className="mt-0.5 pl-6 text-foreground/40">{dpnSource}</p>
+              {!locked && auto.dpnNote && <p className="mt-1 pl-6 text-warning">{auto.dpnNote}</p>}
+            </div>
             {auto.directorLoan?.notIdentified ? (
               <div>
                 <dt className="text-foreground/40">{directorLoanLabel('Director loan receivable amount', auto.directorLoanAsOf ?? null)}</dt>
@@ -1111,51 +1169,10 @@ function InputPanel(props: InputPanelProps) {
             </button>
           </div>
           <p className="mb-3 text-xs text-foreground/40">
-            Tick the items that apply to this client.
+            Choose how this client will pay and the practitioner fee.
           </p>
           <div className="space-y-3">
-            {dpnFromFile ? (
-              // Set from the client file: notices uploaded, or "none issued" ticked.
-              <div className="rounded-lg border border-border bg-surface/30 px-3 py-2 text-xs text-foreground/80">
-                <p>
-                  Director Penalty Notice issued:{' '}
-                  <span className="font-medium text-foreground">{dpn ? 'Yes' : 'No'}</span>
-                </p>
-                <p className="mt-0.5 text-foreground/40">{dpnDetail}</p>
-                {auto.dpnNote && <p className="mt-1 text-warning">{auto.dpnNote}</p>}
-              </div>
-            ) : (
-              <div>
-                <CheckboxField label="Director Penalty Notice issued" checked={dpn} onChange={setDpnManual} />
-                <p className="mt-1 text-xs text-foreground/40">
-                  No notice uploaded and &ldquo;none issued&rdquo; not ticked on the client page: tick this if a
-                  notice was issued. Unticked counts as No.
-                </p>
-              </div>
-            )}
-            <div>
-              <CheckboxField
-                label={directorLoanLabel('Director loan at appointment', auto.directorLoanAsOf ?? null)}
-                checked={directorLoanAtAppointment}
-                onChange={setDirectorLoanAtAppointment}
-              />
-              <DirectorLoanAutoCaption
-                detected={auto.directorLoanDetected}
-                reasoning={auto.directorLoanReasoning}
-                balanceSheet={auto.hasFinancials ? (auto.directorLoanBalanceSheet ?? null) : null}
-              />
-              {auto.directorLoanInitial?.note && (
-                <p className="mt-1 pl-1 text-xs text-warning">{auto.directorLoanInitial.note}</p>
-              )}
-              {/* A small note, never a block: the tick is staff's to change. */}
-              {directorLoanChanged &&
-                (auto.directorLoanInitial?.override && auto.directorLoanInitial.override.value === directorLoanAtAppointment ? (
-                  <p className="mt-1 pl-1 text-xs text-foreground/50">{changedNote(auto.directorLoanInitial.override)}</p>
-                ) : (
-                  <p className="mt-1 pl-1 text-xs text-foreground/50">Changed from what the amount says: saved with your name when you run the prediction.</p>
-                ))}
-            </div>
-            <fieldset className="rounded-lg border border-border bg-surface/30 px-3 py-2">
+            <fieldset disabled={locked} className="rounded-lg border border-border bg-surface/30 px-3 py-2">
               <legend className="px-1 text-xs text-foreground/50">Payment approach</legend>
               <div className="flex gap-4 pt-1">
                 <label className="flex items-center gap-2 text-xs text-foreground/80">
@@ -1182,7 +1199,7 @@ function InputPanel(props: InputPanelProps) {
                 </label>
               </div>
             </fieldset>
-            <FeeSelector rate={feeRate} onChange={setFeeRate} />
+            <FeeSelector rate={feeRate} onChange={setFeeRate} locked={locked} />
           </div>
         </div>
       </div>
@@ -1196,8 +1213,10 @@ function InputPanel(props: InputPanelProps) {
         setCreditorEdited={setCreditorEdited}
         rows={creditorRows}
         setRows={setCreditorRows}
+        locked={locked}
       />
 
+      {!locked && (
       <div className="no-print mt-5 flex justify-end gap-2">
         {hasPrediction && (
           <Button variant="ghost" size="md" onClick={onToggleCollapsed}>
@@ -1215,6 +1234,7 @@ function InputPanel(props: InputPanelProps) {
           Generate Prediction
         </Button>
       </div>
+      )}
 
       {helpOpen && <ManualInputsHelpModal onClose={() => setHelpOpen(false)} />}
     </Card>
@@ -1235,6 +1255,7 @@ function CreditorsEditor({
   setCreditorEdited,
   rows,
   setRows,
+  locked = false,
 }: {
   clientId: string
   auto: InitialAuto
@@ -1244,6 +1265,8 @@ function CreditorsEditor({
   setCreditorEdited: (v: boolean) => void
   rows: CreditorRowInput[]
   setRows: (rows: CreditorRowInput[]) => void
+  /** Finalised: read-only. */
+  locked?: boolean
 }) {
   const total = creditorTotal(
     parseAmount(creditorText),
@@ -1291,6 +1314,7 @@ function CreditorsEditor({
             inputMode="decimal"
             value={creditorText}
             placeholder="Enter amount"
+            disabled={locked}
             onChange={(event) => {
               setCreditorText(event.target.value)
               setCreditorEdited(true)
@@ -1320,6 +1344,7 @@ function CreditorsEditor({
                 maxLength={CREDITOR_LABEL_MAX}
                 placeholder="Creditor name"
                 autoFocus={row.id === focusId}
+                disabled={locked}
                 onChange={(event) => update(row.id, { label: event.target.value })}
                 className={cn(inputClass, 'w-full')}
               />
@@ -1329,6 +1354,7 @@ function CreditorsEditor({
                 inputMode="decimal"
                 value={row.amountText}
                 placeholder="—"
+                disabled={locked}
                 onChange={(event) => update(row.id, { amountText: event.target.value })}
                 className={cn(inputClass, 'w-36 tabular-nums', invalid && 'border-destructive')}
               />
@@ -1336,6 +1362,7 @@ function CreditorsEditor({
                 <button
                   type="button"
                   onClick={() => removeRow(row.id)}
+                  disabled={locked}
                   aria-label={`Remove ${row.label.trim() || `creditor ${i + 1}`}`}
                   title="Remove this creditor"
                   className={iconButton}
@@ -1370,7 +1397,7 @@ function CreditorsEditor({
           <button
             type="button"
             onClick={addRow}
-            disabled={rows.length >= MAX_CREDITOR_ROWS}
+            disabled={locked || rows.length >= MAX_CREDITOR_ROWS}
             className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-xs font-medium text-accent transition-colors hover:bg-surface/60 hover:text-accent/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-40"
           >
             <Plus className="h-3.5 w-3.5" aria-hidden />
@@ -1380,7 +1407,7 @@ function CreditorsEditor({
             <button
               type="button"
               onClick={addAtoRows}
-              disabled={rows.length >= MAX_CREDITOR_ROWS}
+              disabled={locked || rows.length >= MAX_CREDITOR_ROWS}
               className="ml-2 inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-xs font-medium text-accent transition-colors hover:bg-surface/60 hover:text-accent/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-40"
             >
               <Plus className="h-3.5 w-3.5" aria-hidden />
@@ -1459,7 +1486,7 @@ export function CreditorsSummaryCard({ prediction }: { prediction: FullPredictio
  * up for it. A custom entry that is not a valid percentage reports null, and
  * the prediction cannot be run until it is fixed.
  */
-function FeeSelector({ rate, onChange }: { rate: number | null; onChange: (v: number | null) => void }) {
+function FeeSelector({ rate, onChange, locked = false }: { rate: number | null; onChange: (v: number | null) => void; locked?: boolean }) {
   const isPreset = rate !== null && (PRACTITIONER_FEE_OPTIONS as readonly number[]).includes(rate)
   const [custom, setCustom] = useState(!isPreset)
   const [customText, setCustomText] = useState(
@@ -1474,7 +1501,7 @@ function FeeSelector({ rate, onChange }: { rate: number | null; onChange: (v: nu
   }
 
   return (
-    <fieldset className="rounded-lg border border-border bg-surface/30 px-3 py-2">
+    <fieldset disabled={locked} className="rounded-lg border border-border bg-surface/30 px-3 py-2">
       <legend className="px-1 text-xs text-foreground/50">SBR practitioner fee</legend>
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2 pt-1">
         {PRACTITIONER_FEE_OPTIONS.map((option) => (
@@ -1556,48 +1583,13 @@ function ManualInputsHelpModal({ onClose }: { onClose: () => void }) {
             </h2>
           </div>
           <p className="mt-1 text-xs text-foreground/55">
-            These fields drive the prediction. Director loan at appointment is pre-filled from
-            the balance sheet where possible — confirm or override each one based on the
-            client&apos;s actual situation before generating a prediction.
+            These two choices drive the prediction. Set each one for this client before
+            generating a prediction. Director Penalty Notice issued is no longer chosen
+            here: it is ticked for you when notices are uploaded to the client file.
           </p>
         </div>
 
         <div className="space-y-4 text-xs">
-          <HelpItem
-            title="Director Penalty Notice issued"
-            body={
-              <>
-                <p>
-                  Yes when any director penalty notice is uploaded, No when staff have
-                  ticked &ldquo;No director penalty notice has been issued&rdquo; on the
-                  client page. With neither, tick it here if a notice was issued;
-                  unticked counts as No. Uploading the notices is optional.
-                </p>
-                <p className="mt-1 text-foreground/55">
-                  <span className="text-foreground/80">Why it matters:</span> a DPN
-                  signals personal liability and historically correlates with higher
-                  settlement outcomes.
-                </p>
-              </>
-            }
-          />
-          <HelpItem
-            title="Director loan at appointment"
-            body={
-              <>
-                <p>
-                  Tick when the balance sheet at the time of the SBR appointment shows
-                  a director-loan-receivable balance — i.e. the director owes money
-                  back to the company.
-                </p>
-                <p className="mt-1 text-foreground/55">
-                  <span className="text-foreground/80">Why it matters:</span> the
-                  Director Loan Receivable amount is one of the strongest signals the
-                  ATO considers when assessing an SBR proposal.
-                </p>
-              </>
-            }
-          />
           <HelpItem
             title="Payment approach — Upfront vs Payment plan"
             body={
@@ -1621,10 +1613,10 @@ function ManualInputsHelpModal({ onClose }: { onClose: () => void }) {
         </div>
 
         <div className="mt-5 rounded-lg border border-accent/20 bg-accent/5 px-3 py-2 text-xs text-foreground/65">
-          <span className="text-foreground/85">Quick sanity test:</span> leave both
-          boxes unticked and Upfront selected — that gives the baseline
-          prediction for the most common profile. Then re-run with the actual values
-          to see how the prediction shifts.
+          <span className="text-foreground/85">Quick sanity test:</span> leave Upfront and
+          the default fee selected — that gives the baseline prediction for the most
+          common profile. Then re-run with the actual values to see how the prediction
+          shifts.
         </div>
 
         <div className="mt-5 flex justify-end">
@@ -1682,56 +1674,139 @@ function ReadOnlyField({
   )
 }
 
-function CheckboxField({
-  label,
-  checked,
+/**
+ * The inputs a finalised prediction ran with, shown instead of what the file
+ * says now (the prediction is frozen; so are its inputs).
+ */
+function frozenAuto(auto: InitialAuto, features: Record<string, unknown>): InitialAuto {
+  const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null)
+  return {
+    ...auto,
+    cumulativeDaysLate: num(features.cumulativeDaysLate) ?? auto.cumulativeDaysLate,
+    numberOfLateLodgements: num(features.numberOfLateLodgements) ?? auto.numberOfLateLodgements,
+    daysSinceLastPayment: num(features.daysSinceLastPayment) ?? auto.daysSinceLastPayment,
+    directorLoanReceivableAmount: num(features.directorLoanReceivableAmount) ?? auto.directorLoanReceivableAmount,
+  }
+}
+
+/**
+ * Finalise / Unlock, as CVL forms are completed and unlocked (FormCompletion.tsx):
+ * a finalised prediction is frozen with its inputs read-only until unlocked.
+ */
+function FinalisationBar({
+  state,
+  canFinalise,
+  busy,
+  saving,
+  error,
   onChange,
 }: {
-  label: string
-  checked: boolean
-  onChange: (v: boolean) => void
+  state: FinaliseState | null
+  canFinalise: boolean
+  busy: boolean
+  saving: boolean
+  error: string | null
+  onChange: (action: 'finalise' | 'unlock') => void
 }) {
+  const finalised = state?.finalised === true
+  if (!finalised && !canFinalise) return null
   return (
-    <label className="flex items-center gap-2 rounded-lg border border-border bg-surface/30 px-3 py-2 text-xs text-foreground/80 cursor-pointer hover:bg-surface/50 transition-colors">
-      <input
-        type="checkbox"
-        checked={checked}
-        onChange={(e) => onChange(e.target.checked)}
-        className="accent-accent"
-      />
-      {label}
-    </label>
+    <div className="no-print space-y-1">
+      {finalised ? (
+        <div
+          role="status"
+          data-testid="finalised-banner"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-warning/40 bg-warning/10 px-4 py-3"
+        >
+          <p className="flex items-center gap-2 text-sm font-medium text-foreground">
+            <Lock className="h-4 w-4 text-warning" aria-hidden />
+            <span>
+              Finalised{state?.finalisedBy ? ` by ${state.finalisedBy}` : ''}
+              {state?.finalisedAt ? ` on ${formatDate(state.finalisedAt)}` : ''}
+              <span className="font-normal text-foreground/50"> — Unlock to change the inputs or re-run</span>
+            </span>
+          </p>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => onChange('unlock')}
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-surface px-3 text-xs font-medium text-foreground hover:bg-primary disabled:opacity-50"
+          >
+            <Unlock className="h-3.5 w-3.5" /> {saving ? 'Unlocking…' : 'Unlock'}
+          </button>
+        </div>
+      ) : (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-surface/40 px-4 py-3">
+          <p className="text-xs text-foreground/60">
+            Finalise to freeze this prediction and its inputs for this client.
+            {state?.unlockedAt && (
+              <span className="text-foreground/40">
+                {' '}
+                Unlocked{state.unlockedBy ? ` by ${state.unlockedBy}` : ''} on {formatDate(state.unlockedAt)}.
+              </span>
+            )}
+          </p>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => onChange('finalise')}
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-success/40 bg-success/10 px-3 text-xs font-medium text-success hover:bg-success/20 disabled:opacity-50"
+          >
+            <Lock className="h-3.5 w-3.5" /> {saving ? 'Saving…' : 'Finalise'}
+          </button>
+        </div>
+      )}
+      {error && (
+        <p role="alert" className="text-xs text-destructive">
+          {error}
+        </p>
+      )}
+    </div>
   )
 }
 
-function DirectorLoanAutoCaption({
-  detected,
-  reasoning,
-  balanceSheet = null,
-}: {
-  detected: boolean | null
-  reasoning: string | null
-  /** "FY2026 balance sheet" when one is read: the tick then waits for its loan account, not for a balance sheet. */
-  balanceSheet?: string | null
-}) {
-  if (detected === null) {
-    return (
-      <p className="mt-1 pl-1 text-xs text-foreground/40">
-        {balanceSheet
-          ? `Waiting for the director loan account on the ${balanceSheet} (see "Director loan receivable amount" above) — or set it manually.`
-          : 'No balance sheet available — set manually.'}
-      </p>
-    )
-  }
+/**
+ * The saved figures of a finalised prediction, shown when the page is opened:
+ * nothing is re-run (the comparable cases and workings are not stored), so
+ * only what was saved is shown, with the offer worked out as the route does.
+ */
+function FinalisedSummary({ saved }: { saved: CachedSummary }) {
+  const total = saved.totalCreditorAmount ?? null
+  const offer =
+    total != null && total > 0 && saved.practitionerFeeRate < 1
+      ? roundToNearest(((saved.predictedOutcomePercent / 100) * total) / (1 - saved.practitionerFeeRate), 500)
+      : null
+  const percentages = offerPercentages(offer, total)
+  const plan = saved.inputFeatures.paymentPlanType === 'plan' ? 'Payment plan' : 'Upfront'
   return (
-    <p className="mt-1 flex flex-wrap items-center gap-1.5 pl-1 text-xs text-foreground/40">
-      {detected && (
-        <span className="rounded bg-success/15 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-success">
-          Auto-detected
-        </span>
-      )}
-      <span>{reasoning} Toggle if incorrect.</span>
-    </p>
+    <Card>
+      <div data-testid="finalised-summary" className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="rounded-lg border border-border bg-surface/50 p-4 text-center">
+          <p className="text-3xl font-bold tabular-nums text-foreground">{saved.predictedOutcomePercent.toFixed(1)}c</p>
+          <p className="mt-1 text-xs text-foreground/60">Creditors receive (cents in the dollar)</p>
+          <p className="mt-1 text-[11px] text-foreground/45">
+            Range {saved.predictedLowPercent.toFixed(1)}c – {saved.predictedHighPercent.toFixed(1)}c
+          </p>
+        </div>
+        <div className="rounded-lg border border-border bg-surface/50 p-4 text-center">
+          <p className="text-3xl font-bold tabular-nums text-foreground">{percentages ? `${percentages.offer.toFixed(2)}%` : '—'}</p>
+          <p className="mt-1 text-xs text-foreground/60">SBR offer percentage</p>
+          <p className="mt-1 text-[11px] text-foreground/45">Suggested offer {offer != null ? formatAud(offer) : '—'}</p>
+        </div>
+        <div className="rounded-lg border border-border bg-surface/50 p-4 text-center">
+          <p className="text-3xl font-bold tabular-nums text-foreground">{formatAud(total)}</p>
+          <p className="mt-1 text-xs text-foreground/60">Total creditors</p>
+          <p className="mt-1 text-[11px] text-foreground/45">Practitioner fee {formatFeeRate(saved.practitionerFeeRate)}</p>
+        </div>
+        <div className="rounded-lg border border-border bg-surface/50 p-4 text-center">
+          <p className="text-xl font-semibold text-foreground">{plan}</p>
+          <p className="mt-1 text-xs text-foreground/60">Payment approach</p>
+          <p className="mt-1 text-[11px] text-foreground/45">
+            {saved.comparableCaseIds.length} similar cases from {saved.trainingSetSize}
+          </p>
+        </div>
+      </div>
+    </Card>
   )
 }
 
@@ -2711,12 +2786,6 @@ function FeatureBreakdownPanel({ prediction }: { prediction: FullPrediction }) {
           </tbody>
         </table>
       </div>
-      {prediction.directorLoanOverride && (
-        <p className="mt-3 text-xs text-foreground/60">
-          Director loan at appointment set to {prediction.directorLoanOverride.value ? 'Yes' : 'No'} by staff:{' '}
-          {changedNote(prediction.directorLoanOverride)}.
-        </p>
-      )}
     </Card>
   )
 }
@@ -3052,9 +3121,6 @@ function ExportButton({
       directorLoanLabel('Director loan at appointment', prediction.directorLoanAsOf ?? null),
       prediction.inputFeatures.directorLoanAtAppointment ? 'Yes' : 'No',
     )
-    if (prediction.directorLoanOverride) {
-      push('Changed by staff', changedNote(prediction.directorLoanOverride))
-    }
     push(
       directorLoanLabel('Director loan receivable amount', prediction.directorLoanAsOf ?? null),
       prediction.inputFeatures.directorLoanReceivableAmount,

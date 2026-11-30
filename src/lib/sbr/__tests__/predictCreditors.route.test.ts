@@ -74,11 +74,14 @@ const post = (body: unknown) => new NextRequest('http://localhost/x', { method: 
 const BASE = { paymentPlanType: 'upfront', directorLoanAtAppointment: false, practitionerFeeRate: 0.125 }
 
 let upsert: ReturnType<typeof vi.fn>
+/** The saved prediction row the route reads first (null: none). */
+let storedPrediction: Record<string, unknown> | null = null
 const LODGEMENT = { id: 'la-1', document_id: 'doc-1', number_of_late_lodgements: 2, cumulative_days_late: 40, rows: [] as unknown[], analysed_at: '2026-10-01', unparsed_date_rows: 0, ica_status: 'verified' }
 let lodgementRow: typeof LODGEMENT
 
 beforeEach(() => {
   vi.clearAllMocks()
+  storedPrediction = null
   vi.spyOn(console, 'error').mockImplementation(() => {})
   vi.spyOn(console, 'log').mockImplementation(() => {})
   upsert = vi.fn(async () => ({ error: null }))
@@ -95,7 +98,9 @@ beforeEach(() => {
           ? { id: 'client-1', name: 'Example Client', company_details: null }
           : table === 'lodgement_analyses'
             ? lodgementRow
-            : null,
+            : table === 'sbr_outcome_predictions'
+              ? storedPrediction
+              : null,
     })
     chain.upsert = upsert
     return chain
@@ -175,18 +180,73 @@ describe('POST predict-outcome — creditors in the SBR', () => {
 describe('POST predict-outcome — the DPN factor', () => {
   const dpnSent = () => (vi.mocked(predictSbrOutcome).mock.calls.at(-1)![0] as { dpn: boolean }).dpn
 
-  it("uses staff's answer when nothing is on file, and No when they gave none", async () => {
-    vi.mocked(loadReadiness).mockResolvedValue({ items: [], canPredict: true, waitingFor: [], dpn: null } as never)
-    expect((await PREDICT(post({ ...BASE, dpn: true }), PARAMS)).status).toBe(200)
+  // 30 Nov 2026: the answer comes from the client file only (notices uploaded = Yes, otherwise No);
+  // a `dpn` in the body is still accepted by the schema but ignored.
+  it('is Yes when notices are uploaded, whatever the body says', async () => {
+    vi.mocked(loadReadiness).mockResolvedValue({ items: [], canPredict: true, waitingFor: [], dpn: true } as never)
+    expect((await PREDICT(post({ ...BASE, dpn: false }), PARAMS)).status).toBe(200)
     expect(dpnSent()).toBe(true)
     await PREDICT(post(BASE), PARAMS)
+    expect(dpnSent()).toBe(true)
+  })
+
+  it('is No with no notices, and a "none issued" tick, whatever the body says', async () => {
+    vi.mocked(loadReadiness).mockResolvedValue({ items: [], canPredict: true, waitingFor: [], dpn: null } as never)
+    expect((await PREDICT(post({ ...BASE, dpn: true }), PARAMS)).status).toBe(200)
+    expect(dpnSent()).toBe(false)
+    await PREDICT(post(BASE), PARAMS)
+    expect(dpnSent()).toBe(false)
+    vi.mocked(loadReadiness).mockResolvedValue({ items: [], canPredict: true, waitingFor: [], dpn: false } as never)
+    await PREDICT(post({ ...BASE, dpn: true }), PARAMS)
     expect(dpnSent()).toBe(false)
   })
 
-  it('ignores the answer when the file settles it', async () => {
+  it('saves the answer from the file', async () => {
     vi.mocked(loadReadiness).mockResolvedValue({ items: [], canPredict: true, waitingFor: [], dpn: true } as never)
     await PREDICT(post({ ...BASE, dpn: false }), PARAMS)
-    expect(dpnSent()).toBe(true)
+    expect((upsert.mock.calls.at(-1)![0] as { input_features: { dpn: boolean } }).input_features.dpn).toBe(true)
+  })
+})
+
+/** Finalised 2 Nov, unlocked 3 Nov: editable again, with its history kept in input_overrides.finalise. */
+const FINALISE = { finalisedAt: '2026-11-02T00:00:00Z', finalisedBy: 'Gabby', unlockedAt: '2026-11-03T00:00:00Z', unlockedBy: 'Nikita' }
+
+describe('POST predict-outcome — a finalised prediction', () => {
+  it('is never re-run or overwritten: 409 with a clear error, nothing saved', async () => {
+    storedPrediction = { creditors: null, input_overrides: { finalise: { ...FINALISE, unlockedAt: null, unlockedBy: null } }, computed_at: '2026-11-01T00:00:00Z' }
+    const res = await PREDICT(post(BASE), PARAMS)
+    expect(res.status).toBe(409)
+    expect((await res.json()).error).toMatch(/finalised/i)
+    expect(upsert).not.toHaveBeenCalled()
+    expect(predictSbrOutcome).not.toHaveBeenCalled()
+  })
+
+  it('runs again once unlocked (unlock later than finalise)', async () => {
+    storedPrediction = { creditors: null, input_overrides: { finalise: FINALISE }, computed_at: '2026-11-01T00:00:00Z' }
+    expect((await PREDICT(post(BASE), PARAMS)).status).toBe(200)
+    expect(upsert).toHaveBeenCalledTimes(1)
+  })
+
+  it('a save after unlock keeps input_overrides.finalise and drops the old director loan override', async () => {
+    storedPrediction = {
+      creditors: null,
+      input_overrides: {
+        finalise: FINALISE,
+        directorLoanAtAppointment: { value: false, setBy: 'Staff Member', setAt: '2026-10-21T10:00:00Z', amount: 1 },
+      },
+      computed_at: '2026-11-01T00:00:00Z',
+    }
+    expect((await PREDICT(post(BASE), PARAMS)).status).toBe(200)
+    expect((upsert.mock.calls[0][0] as { input_overrides: unknown }).input_overrides).toEqual({ finalise: FINALISE })
+  })
+
+  it('a malformed finalise value counts as not finalised', async () => {
+    for (const bad of ['yes', 42, [], { finalisedAt: 'not a date' }, { finalisedAt: 7 }]) {
+      upsert.mockClear()
+      storedPrediction = { creditors: null, input_overrides: { finalise: bad }, computed_at: '2026-11-01T00:00:00Z' }
+      expect((await PREDICT(post(BASE), PARAMS)).status).toBe(200)
+      expect(upsert).toHaveBeenCalledTimes(1)
+    }
   })
 })
 

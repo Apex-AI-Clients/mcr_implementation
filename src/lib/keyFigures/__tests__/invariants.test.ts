@@ -102,6 +102,17 @@ describe('checkInvariants', () => {
     expect(held.detail.directorLoan.notIdentified?.message).toBe(BEING_CHECKED)
   })
 
+  it('the prediction is the comparison Debit less its Credit (net); the gross Debit alone is caught', () => {
+    const c = sheet()
+    const { kf } = resolved(c)
+    const debit = kf.figures.loan_receivable!.cells.FY2026.value ?? 0
+    const credit = kf.figures.loan_payable!.cells.FY2026.value ?? 0
+    expect(kf.detail.directorLoan.basis).toBe('net')
+    expect(kf.prediction.directorLoanReceivable.value).toBe(Math.max(0, Math.round((debit - credit) * 100) / 100))
+    const gross = { ...kf, prediction: { ...kf.prediction, directorLoanReceivable: { ...kf.prediction.directorLoanReceivable, value: debit + 1_000 } } }
+    expect(checkInvariants(gross, c).failures.map((f) => f.check)).toEqual(['prediction_debit'])
+  })
+
   it('a person\'s account that does not add up to their printed lines is caught', () => {
     const c = sheet()
     const { kf } = resolved(c)
