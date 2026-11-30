@@ -8,18 +8,19 @@ import { SourcedAmount } from '@/components/ui/SourcedAmount'
 import { cn } from '@/lib/utils'
 import { columnTitle, formatPrinted } from '@/lib/printed/csv'
 import { periodSourceCsv, sourceLines } from '@/lib/printed/periodSourceText'
-import { KEY_FIGURES, MEANING, type Meaning } from '@/lib/printed/meanings'
-import type { MappedLine, MappingEntry } from '@/lib/printed/mapping'
+import { KEY_FIGURES, type Meaning } from '@/lib/printed/meanings'
+import type { MappingEntry } from '@/lib/printed/mapping'
 import type { PrintedComparison } from '@/lib/printed/compare'
-import { STATEMENT_NAME } from '@/lib/printed/picker'
 import { BEING_PREPARED, type HeadlineRow, type LineStatus } from '@/lib/printed/headline'
-import { printedLinesSource, printedPartsOf, type AmountSource } from '@/lib/sources'
+import type { AmountSource } from '@/lib/sources'
+import { figureCellSource } from '@/lib/keyFigures/figureSource'
 import type { Suggestions } from '@/lib/printed/dictionary'
 import type { PossibleLine } from '@/lib/printed/autoMapping'
 import { audBalance } from '@/lib/ica/types'
 import { formatBadgeDate } from '@/lib/ica/view'
 import { balanceLine, type IcaHeadlineCell } from '@/lib/ica/balanceAt'
 import { KeyFigureCard, isAutoSelected, keyFigureStatus } from './keyFigures/KeyFigureCard'
+import { FigureEditProvider } from './FigureEditProvider'
 
 /** How the headline figures are laid out (Gabby, 18 Nov 2026): one card per figure (the default), or a table. */
 export type HeadlineView = 'cards' | 'table'
@@ -37,6 +38,8 @@ interface Props {
   possible?: Partial<Record<Meaning, PossibleLine[]>>
 }
 
+const NO_POSSIBLE: NonNullable<Props['possible']> = {}
+
 const LOOK: Record<LineStatus, { icon: typeof CheckCircle2; className: string; label: string }> = {
   confirmed: { icon: CheckCircle2, className: 'text-success', label: 'Confirmed' },
   suggested: { icon: AlertCircle, className: 'text-warning', label: 'Suggested — check' },
@@ -49,13 +52,14 @@ const LOOK: Record<LineStatus, { icon: typeof CheckCircle2; className: string; l
  * each printed line's row says whether it is confirmed and opens the choice; "Confirm key
  * figures" is always one click away.
  */
-export function HeadlineFiguresTable({ clientId, basePath = `/clients/${clientId}`, view = 'cards', comparison, rows, mapping, suggestions, possible = {} }: Props) {
+export function HeadlineFiguresTable({ clientId, basePath = `/clients/${clientId}`, view = 'cards', comparison, rows, mapping, suggestions, possible = NO_POSSIBLE }: Props) {
   const [open, setOpen] = useState<Meaning | null>(null)
   const keyFigures = `${basePath}/financials-comparison/mapping`
   const entriesOf = (m: Meaning) => mapping.filter((e) => e.meaning === m)
   const confirmed = KEY_FIGURES.filter((m) => keyFigureStatus(entriesOf(m.key), suggestions[m.key]) === 'confirmed').length
 
   return (
+    <FigureEditProvider clientId={clientId} comparison={comparison} rows={rows} mapping={mapping} possible={possible} confirmUrl={keyFigures}>
     <section data-testid="headline-figures" className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-sm font-semibold text-foreground">Headline figures</h2>
@@ -161,6 +165,7 @@ export function HeadlineFiguresTable({ clientId, basePath = `/clients/${clientId
         )}
       </Dialog>
     </section>
+    </FigureEditProvider>
   )
 }
 
@@ -215,29 +220,7 @@ function icaSource(cell: IcaHeadlineCell, basePath: string): AmountSource {
 
 /** A printed figure's ⓘ: its lines, and any note about how it is printed. Shared by the table and the cards. */
 export function valueSource(row: HeadlineRow, cell: Extract<HeadlineRow['cells'][number], { kind: 'value' }>, comparison: PrintedComparison, i: number, keyFigures: string): AmountSource {
-  const source = printedLinesSource(
-    `${row.label}${row.status === 'suggested' ? ' (suggested line, not confirmed yet)' : ''}`,
-    `${STATEMENT_NAME[MEANING[row.meaning!].statement]}, ${columnTitle(comparison.columns[i]).title}`,
-    cell.lines,
-    cell.value,
-    { confirmUrl: keyFigures },
-  )
-  const withParts = { ...source, ...totalParts(cell.lines, comparison, i) }
-  return cell.note ? { ...withParts, from: [...withParts.from, cell.note] } : withParts
-}
-
-/** A figure that is one printed subtotal or total: the printed lines under it, and whether they add up (source viewer). */
-function totalParts(lines: MappedLine[], comparison: PrintedComparison, i: number): Pick<AmountSource, 'parts' | 'check' | 'printed'> {
-  const line = lines.length === 1 && !lines[0].parts ? lines[0] : null
-  const at = line?.source
-  if (!line || !at) return {}
-  const found = printedPartsOf(comparison.tables, i, at)
-  if (!found) return {}
-  return {
-    printed: [{ label: line.label.trim() || '(no label)', amount: line.printed, source: at, kind: 'Printed total' }],
-    parts: found.parts,
-    check: found.check,
-  }
+  return figureCellSource({ label: row.label, meaning: row.meaning!, suggested: row.status === 'suggested', value: cell.value, lines: cell.lines, note: cell.note }, comparison, i, keyFigures)
 }
 
 /**

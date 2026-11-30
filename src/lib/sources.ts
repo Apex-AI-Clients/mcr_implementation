@@ -1,6 +1,7 @@
-import type { CellSource, ComparisonRow } from '@/lib/printed/compare'
+import type { CellSource, ComparisonRow, PrintedComparison } from '@/lib/printed/compare'
 import type { MappedLine } from '@/lib/printed/mapping'
-import type { PrintedAmount } from '@/lib/printed/types'
+import type { Meaning } from '@/lib/printed/meanings'
+import type { PrintedAmount, PrintedStatementKind } from '@/lib/printed/types'
 
 /**
  * Where an amount on the SBR pages comes from, in plain English: the
@@ -27,6 +28,17 @@ export interface AmountSource {
   parts?: PrintedItem[]
   /** Whether `parts` add up to the printed total. */
   check?: PartsCheck | null
+  /** Said beside the figure ("Printed as a negative liability"); also the last of `from`. */
+  note?: string | null
+  /** A key figure staff can check and fix in the viewer (which figure, at which period). Read-only without it. */
+  edit?: SourceEdit
+}
+
+/** The key figure behind an amount: which one, and the comparison column (period) shown. */
+export interface SourceEdit {
+  meaning: Meaning
+  /** The comparison column key ("FY2025", "current"). */
+  column: string
 }
 
 /** One printed line in one column. `amount` is as printed (null: printed "-"); `source` null when not printed there. */
@@ -36,6 +48,8 @@ export interface PrintedItem {
   source: CellSource | null
   /** "Printed total", "Printed line". */
   kind?: string
+  /** One person's account: "Matthew Trow — net $216,238.19", shown above that person's lines. */
+  group?: string
 }
 
 export interface PartsCheck {
@@ -85,7 +99,11 @@ export function printedLinesSource(
   const first = lines.find((l) => l.source)?.source ?? null
   // One person's account (mapping.ts groupPersons): the person's own printed lines, each where printed.
   const printedLines = lines.flatMap((l) => l.parts ?? [l])
-  const printed: PrintedItem[] = printedLines.filter((l) => l.source).map((l) => ({ label: l.label.trim() || '(no label)', amount: l.printed, source: l.source }))
+  const printed: PrintedItem[] = lines.flatMap((l) =>
+    (l.parts ?? [l])
+      .filter((p) => p.source)
+      .map((p) => ({ label: p.label.trim() || '(no label)', amount: p.printed, source: p.source, ...(l.parts ? { group: `${l.label.trim()} — net ${aud(l.value)}` } : {}) })),
+  )
   return {
     context: statement,
     ...(printed.length ? { printed } : {}),
@@ -182,4 +200,65 @@ export function calculated(what: string, calculation: string, extra: Partial<Amo
 /** An amount staff typed. */
 export function enteredByStaff(what: string, note?: string): AmountSource {
   return { from: [what, note ?? 'Entered by staff on this page.'] }
+}
+
+// ─── Printed rows, for fixing a key figure in the viewer ──────────────────────
+// As-printed lookups (never a figure shown): which comparison row a printed line is, which files
+// the comparison reads, and every row a PDF page prints, so a line can be added from the PDF.
+
+const sameCell = (a: CellSource | null | undefined, b: CellSource) => !!a && a.documentId === b.documentId && a.page === b.page && a.text === b.text
+
+/** The comparison row key a printed line (its source) is, or null. */
+export function rowKeyOfSource(tables: readonly { rows: readonly ComparisonRow[] }[], source: CellSource): string | null {
+  let loose: string | null = null
+  for (const table of tables) {
+    for (const r of table.rows) {
+      for (const c of r.cells) {
+        const places = [c.source, ...c.restated.map((x) => x.source)]
+        if (places.some((p) => sameCell(p, source) && p?.header === source.header)) return r.key
+        if (loose === null && places.some((p) => sameCell(p, source))) loose = r.key
+      }
+    }
+  }
+  return loose
+}
+
+export interface PrintedDocument {
+  id: string
+  filename: string
+}
+
+/** The PDFs the comparison reads, in the order they first appear. */
+export function comparisonDocuments(comparison: Pick<PrintedComparison, 'tables'>): PrintedDocument[] {
+  const found = new Map<string, string>()
+  for (const t of comparison.tables)
+    for (const r of t.rows)
+      for (const c of r.cells) for (const s of [c.source, ...c.restated.map((x) => x.source)]) if (s && !found.has(s.documentId)) found.set(s.documentId, s.filename)
+  return [...found].map(([id, filename]) => ({ id, filename }))
+}
+
+/** A printed line the app has read, and everywhere it is printed (the PDF side of the viewer adds it from there). */
+export interface PrintedCandidate {
+  rowKey: string
+  label: string
+  at: { documentId: string; page: number; text: string; header: string }[]
+}
+
+/** Every line of one statement the app has read, with where each is printed (headings are not lines). */
+export function printedCandidates(comparison: Pick<PrintedComparison, 'tables'>, statement: PrintedStatementKind): PrintedCandidate[] {
+  const out: PrintedCandidate[] = []
+  for (const t of comparison.tables) {
+    if (t.kind !== statement) continue
+    for (const r of t.rows) {
+      if (r.style === 'heading') continue
+      const at: PrintedCandidate['at'] = []
+      for (const c of r.cells) {
+        for (const s of [c.source, ...c.restated.map((x) => x.source)]) {
+          if (s && !at.some((a) => a.documentId === s.documentId && a.page === s.page && a.text === s.text)) at.push({ documentId: s.documentId, page: s.page, text: s.text, header: s.header })
+        }
+      }
+      if (at.length) out.push({ rowKey: r.key, label: r.label.trim() || '(no label)', at })
+    }
+  }
+  return out
 }

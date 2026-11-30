@@ -3,7 +3,7 @@ import { getSupabaseServerClient } from '@/lib/supabase/server'
 import { loadPrintedComparison } from '@/lib/printed/store'
 import { loadRelatedNames } from '@/lib/printed/mappingStore'
 import { computeKeyFigures, keyFiguresFor, loadKeyFigureInputs } from '@/lib/keyFigures/store'
-import { headlineRowsFrom } from '@/lib/keyFigures/views'
+import { headlineRowsFrom, possibleFrom } from '@/lib/keyFigures/views'
 import { suggestMapping } from '@/lib/printed/dictionary'
 import { loadVerifiedActivityAccounts } from '@/lib/ica/verifiedAccounts'
 import { icaHeadline } from '@/lib/ica/balanceAt'
@@ -39,7 +39,7 @@ export async function FinancialsComparisonView({ id, workspace, earlierYears }: 
   const inputs = await loadKeyFigureInputs(supabase, id, { loaded })
   const keyFigures = earlierYears ? computeKeyFigures(inputs) : (await keyFiguresFor(supabase, id, inputs)).result
   // The choices staff can change (the "Change" controls), beside the result.
-  const { mapping, possible } = inputs.effective
+  const { mapping } = inputs.effective
   const ica: IcaHeadline = {
     status: activity.status,
     cells: activity.status === 'ok' ? icaHeadline(activity.accounts, comparison.columns.map((c) => c.periodEnd)) : [],
@@ -55,7 +55,8 @@ export async function FinancialsComparisonView({ id, workspace, earlierYears }: 
         earlierYears={earlierYears}
         mapping={mapping}
         suggestions={suggestMapping(comparison, names, { unknownPersons: false })}
-        possible={possible}
+        // The possible lines from the result: the ones staff turned down are not offered again.
+        possible={possibleFrom(keyFigures)}
         rows={headlineRowsFrom(keyFigures, mapping, ica)}
       />
     </div>
