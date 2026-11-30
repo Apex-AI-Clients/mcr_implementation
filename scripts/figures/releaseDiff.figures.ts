@@ -1,6 +1,7 @@
 import { it, vi } from 'vitest'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs'
 import path from 'path'
+import { createHash } from 'crypto'
 import { createClient, type SupabaseClient } from '@supabase/supabase-js'
 import { out } from './figures'
 
@@ -24,7 +25,8 @@ import { out } from './figures'
  * storage write is blocked and counted. A key-figure rules or reader version this database has not
  * seen yet reads as released when the run starts, as the first page load after a deploy records it.
  * Statements the current reader has not read are read in memory (never stored). Client names never
- * leave this run: clients are c01…cNN by id order, as in the prediction proof.
+ * leave this run: clients are c01…cNN by id order, as in the prediction proof. Runs are matched by a
+ * hash of the id, so a client added between two runs never shifts the others (30 Nov 2026).
  */
 
 let readOnlyClient: SupabaseClient | null = null
@@ -84,6 +86,8 @@ function readOnly(client: SupabaseClient): SupabaseClient {
 }
 
 interface ClientRun {
+  /** A stable key per client (a hash of the id, never the id): runs are matched by it, not by position. */
+  key?: string
   periods: string[]
   figures: Record<string, Record<string, number | string>>
   prediction: Record<string, number | string>
@@ -150,17 +154,18 @@ it('key figures and prediction inputs for every client, read-only', async () => 
   const stored: Record<string, ClientRun | null> = {}
   for (const [i, { id }] of (clients ?? []).entries()) {
     const alias = `c${String(i + 1).padStart(2, '0')}`
+    const key = createHash('sha256').update(id).digest('hex').slice(0, 12)
     try {
       const inputs = await store.loadKeyFigureInputs(sb, id)
       const checked = store.checkedKeyFigures(inputs)
       const s = summarise(checked.result)
-      results[alias] = { ...s, prediction: { ...s.prediction, ...(await lodgementInputs(id)) }, checks: checked.invariants.failures.map((f) => `${f.check}${f.period ? ` ${f.period}` : ''}: ${f.detail}`) }
+      results[alias] = { key, ...s, prediction: { ...s.prediction, ...(await lodgementInputs(id)) }, checks: checked.invariants.failures.map((f) => `${f.check}${f.period ? ` ${f.period}` : ''}: ${f.detail}`) }
       if (against === 'stored') {
         const snap = await store.storedKeyFigures(sb, id)
         stored[alias] = snap ? summarise(snap.result) : null
       }
     } catch (err) {
-      results[alias] = { periods: [], figures: {}, prediction: {}, error: err instanceof Error ? `${err.name}: ${err.message}` : 'unknown' }
+      results[alias] = { key, periods: [], figures: {}, prediction: {}, error: err instanceof Error ? `${err.name}: ${err.message}` : 'unknown' }
     }
   }
 
@@ -175,11 +180,18 @@ it('key figures and prediction inputs for every client, read-only', async () => 
   out(failedChecks.length ? `${failedChecks.length} consistency check(s) failed.` : 'Every consistency check passed for every client.')
   if (!against) return
 
+  // Match the earlier run by client key; an older run without keys is matched by position.
+  const prevByKey = new Map(Object.entries(prev?.results ?? {}).filter(([, r]) => r.key).map(([alias, r]) => [r.key!, { alias, r }]))
+  const earlier = (alias: string) => {
+    const k = results[alias].key
+    if (prevByKey.size) return k ? (prevByKey.get(k)?.r ?? null) : null
+    return prev!.results[alias] ?? null
+  }
   let changed = 0
   let notStored = 0
   for (const alias of Object.keys(results)) {
     const a = results[alias]
-    const b = against === 'stored' ? stored[alias] : (prev!.results[alias] ?? null)
+    const b = against === 'stored' ? stored[alias] : earlier(alias)
     // Nothing stored to compare with (migration 0068 not applied, or the client not opened since): not a change.
     if (!b && against === 'stored') {
       notStored++

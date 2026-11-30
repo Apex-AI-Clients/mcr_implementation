@@ -76,7 +76,9 @@ describe('key figures per document', () => {
     const c = buildPrintedComparison([fy25, fy26()])
     const { entries, possible } = autoMapping(c, [])
     expect(possible.loan_receivable ?? []).toEqual([])
-    expect(possible.loan_payable).toEqual([expect.objectContaining({ label: 'Owner A Drawings', why: 'An owner account naming nobody, and no director or owner is on record. Printed as a positive amount under Equity: owed by the company (Loan account director, Credit).' })])
+    expect(possible.loan_payable).toEqual([
+      expect.objectContaining({ label: 'Owner A Drawings', notCounted: true, why: 'Not counted: no owner on record, so it’s unclear whose account it is. Printed as a positive amount under Equity: owed by the company (Loan account director, Credit).' }),
+    ])
     expect(entries.filter((e) => e.meaning === 'loan_receivable').map((e) => e.label)).toEqual(['Loans to Directors (NCA)'])
   })
 

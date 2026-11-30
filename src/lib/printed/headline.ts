@@ -65,6 +65,8 @@ export interface HeadlineRow {
    * only case the card's bar shows the attention colour; 29 Nov 2026).
    */
   needsAction?: boolean
+  /** Loans listed, neutrally, as not counted ("Other loans on the balance sheet (not counted)"). */
+  notCounted?: { rowKey: string; label: string; value: number | null; column: string | null; why: string }[]
 }
 
 /** Said in the ⓘ of an income tax payable figure printed below zero (Gabby, 25 Nov 2026). */

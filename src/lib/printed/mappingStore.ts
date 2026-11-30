@@ -6,11 +6,13 @@ import { fixSpelling } from './compare'
 import { READER_VERSION } from './store'
 import { readDirectors } from '@/lib/clients/companyDetails'
 import { beneficiaryNames, namesUnknownPerson, personAccount, type RelatedNames } from './dictionary'
+import { shareholderNames } from '@/lib/keyFigures/rulebook'
 import { AUTO_BY, autoMapping, sameChoices, type PossibleLine } from './autoMapping'
 import { SBR_MEANINGS } from './meanings'
 import { decideKeyFigures, gapFigures, type DecisionOutcome, type KeyFigureDecision } from './keyFigureDecision'
 import { aiSummariesEnabled } from '@/lib/ai/openrouterClient'
 import { chooseKeyFigures, type KeyFigureChoice } from '@/lib/ai/keyFigureChoice'
+import { decideUnclearLines, type UnclearVerdict } from '@/lib/ai/unclearLines'
 import type { MaskRecords } from '@/lib/ai/maskLabels'
 import { raiseDeveloperAlert } from '@/lib/alerts/developerAlert'
 import type { Json } from '@/types/database'
@@ -350,7 +352,7 @@ export async function readerReleasedAt(supabase: ServerClient): Promise<string |
  * several non-current sections; a director's super payable is not a loan account; older loan choices
  * naming someone who is not the client or a director are offered, not counted.
  */
-export const RULES_VERSION = 'key-figure-rules-2026-11-29.2'
+export const RULES_VERSION = 'key-figure-rules-2026-11-29.4'
 export const RULES_CHANGED: ReadonlySet<Meaning> = new Set<Meaning>(['total_current_assets', 'total_non_current_assets', 'loan_receivable', 'loan_payable'])
 
 export async function rulesReleasedAt(supabase: ServerClient): Promise<string | null> {
@@ -388,7 +390,8 @@ export function staleLoanChoices(
 ): { kept: MappingEntry[]; offered: Partial<Record<Meaning, PossibleLine[]>> } {
   if (since === null) return { kept: stored, offered: {} }
   const rows = new Map(comparison.tables.flatMap((t) => t.rows.map((r) => [r.key, r] as const)))
-  const parties = [...(names.parties ?? []), ...beneficiaryNames((comparison.tables.find((t) => t.kind === 'balance_sheet')?.rows ?? []).map((r) => r.label))]
+  const labels = (comparison.tables.find((t) => t.kind === 'balance_sheet')?.rows ?? []).map((r) => r.label)
+  const parties = [...(names.parties ?? []), ...beneficiaryNames(labels), ...shareholderNames(labels)]
   const kept: MappingEntry[] = []
   const offered: Partial<Record<Meaning, PossibleLine[]>> = {}
   for (const e of stored) {
@@ -414,7 +417,7 @@ export function staleLoanChoices(
         break
       }
     }
-    ;(offered[e.meaning] ??= []).push({ rowKey: row.key, label: row.label.trim() || '(no label)', ...latest, why })
+    ;(offered[e.meaning] ??= []).push({ rowKey: row.key, label: row.label.trim() || '(no label)', ...latest, why, notCounted: true })
   }
   return { kept, offered }
 }
@@ -511,15 +514,75 @@ export async function loadMaskRecords(supabase: ServerClient, clientId: string, 
     // A trust client's company is its trustee: a related company.
     relatedCompanies: trust && company ? [company] : [],
     beneficiaries: [...beneficiaryNames(labels), ...shares],
+    shareholders: shareholderNames(labels),
   }
 }
 
 function decisionEntries(d: StoredDecision, comparison: PrintedComparison): MappingEntry[] {
   const rows = new Map(comparison.tables.flatMap((t) => t.rows.map((r) => [r.key, r] as const)))
   const autoRule = d.rule ?? (d.chosenBy === 'ai' ? `Chosen by AI: ${d.aiReason ?? ''}` : 'Chosen by the rules.')
-  if (d.outcome === 'not_printed') return [{ meaning: d.meaning, rowKey: '', label: null, nonePrinted: true, confirmedBy: AUTO_BY, confirmedAt: d.decidedAt, autoRule }]
-  if (d.outcome !== 'lines') return []
-  return d.rowKeys.map((k) => ({ meaning: d.meaning, rowKey: k, label: rows.get(k)?.label || '(no label)', nonePrinted: false, confirmedBy: AUTO_BY, confirmedAt: d.decidedAt, autoRule }))
+  const ai = aiChosenEntries(d.meaning, d.possible, comparison, d.decidedAt)
+  if (d.outcome === 'not_printed') return ai.length ? ai : [{ meaning: d.meaning, rowKey: '', label: null, nonePrinted: true, confirmedBy: AUTO_BY, confirmedAt: d.decidedAt, autoRule }]
+  if (d.outcome !== 'lines') return ai
+  return [...d.rowKeys.map((k) => ({ meaning: d.meaning, rowKey: k, label: rows.get(k)?.label || '(no label)', nonePrinted: false, confirmedBy: AUTO_BY, confirmedAt: d.decidedAt, autoRule })), ...ai]
+}
+
+/** The unclear lines the AI counted (unclearLines.ts), as entries: "Chosen by AI — change". */
+function aiChosenEntries(meaning: Meaning, possible: PossibleLine[], comparison: PrintedComparison, at: string): MappingEntry[] {
+  const rows = new Map(comparison.tables.flatMap((t) => t.rows.map((r) => [r.key, r] as const)))
+  return possible
+    .filter((p) => p.aiChosen && rows.has(p.rowKey))
+    .map((p) => ({ meaning, rowKey: p.rowKey, label: rows.get(p.rowKey)?.label || '(no label)', nonePrinted: false, confirmedBy: AUTO_BY, confirmedAt: at, autoRule: p.why }))
+}
+
+/** The decision's lines still to show staff: possible lines and the not-counted list, never the ones the AI counted. */
+const shownLines = (possible: PossibleLine[], rowKeys: Set<string>) => possible.filter((p) => rowKeys.has(p.rowKey) && !p.aiChosen)
+
+const UNCLEAR_LOANS: ReadonlySet<Meaning> = new Set<Meaning>(['loan_receivable', 'loan_payable'])
+
+/**
+ * Genuinely unclear director-loan lines (the user, 29 Nov 2026): the AI decides (unclearLines.ts, asked
+ * twice). Counted → kept with the decision as chosen by the AI; left out → listed as not counted; the
+ * AI unsure, off or failing → left uncounted, never blocking, and the developer is told once. In place.
+ */
+async function decideUnclear(supabase: ServerClient, clientId: string, comparison: PrintedComparison, decided: KeyFigureDecision[], documentIds: string[]): Promise<void> {
+  const unclear = decided.filter((d) => UNCLEAR_LOANS.has(d.meaning)).flatMap((d) => d.possible.filter((p) => !p.notCounted && !p.aiChosen))
+  if (unclear.length === 0) return
+  const leave = (p: PossibleLine, why: string) => Object.assign(p, { notCounted: true as const, why })
+  let verdicts: Map<string, UnclearVerdict> | null = null
+  let problem: string | null = null
+  if (!aiSummariesEnabled()) problem = 'the AI is off (AI_SUMMARIES_ENABLED)'
+  else {
+    try {
+      verdicts = await decideUnclearLines(comparison, await loadMaskRecords(supabase, clientId, comparison), [...new Set(unclear.map((p) => p.rowKey))])
+    } catch (err) {
+      problem = `the AI could not be asked (${err instanceof Error ? err.name : 'unknown'})`
+    }
+  }
+  const unsure: string[] = []
+  for (const p of unclear) {
+    const v = verdicts?.get(p.rowKey)
+    if (v?.verdict === 'counted') Object.assign(p, { aiChosen: true as const, why: `Chosen by AI: ${v.reason || 'part of the director loan accounts.'}` })
+    else if (v?.verdict === 'not_counted') leave(p, `Not counted (AI: ${v.reason || 'not a director loan account.'})`)
+    else {
+      leave(p, 'Not counted: the AI could not decide this line.')
+      unsure.push(p.label)
+    }
+  }
+  if (problem || unsure.length) {
+    await raiseDeveloperAlert(supabase, {
+      kind: 'key_figures_unclear_lines',
+      key: `key_figures_unclear_lines:${clientId}:${documentIds.join(',').slice(0, 200)}`,
+      subject: `Key figures: ${problem ? 'unclear loan lines left uncounted' : `${unsure.length} unclear loan line(s) the AI could not decide`} — client ${clientId.slice(0, 8)}`,
+      lines: [
+        'Left uncounted, nothing blocks the prediction (src/lib/printed/mappingStore.ts decideUnclear).',
+        '',
+        `Client id: ${clientId}`,
+        problem ? `Why: ${problem}` : `Lines: ${unsure.length}`,
+      ],
+      details: { client_id: clientId, lines: problem ? unclear.length : unsure.length, reason: problem ?? 'unsure' },
+    })
+  }
 }
 
 /**
@@ -561,7 +624,7 @@ async function applyDecisions(
   const mapping: MappingEntry[] = [...staff]
   for (const d of standing) {
     mapping.push(...decisionEntries(d, comparison))
-    const lines = d.possible.filter((p) => rowKeys.has(p.rowKey))
+    const lines = shownLines(d.possible, rowKeys)
     if (lines.length) possible[d.meaning] = lines
   }
   if (open.length === 0) return { mapping, possible }
@@ -584,6 +647,8 @@ async function applyDecisions(
     }
   }
   const decided = decideKeyFigures(comparison, open, rules, names, choice)
+  // Unclear loan lines: the AI decides them, once, with the decision (never staff's work).
+  await decideUnclear(supabase, clientId, comparison, decided, documentIds)
   const at = new Date().toISOString()
 
   const fresh: { decision: KeyFigureDecision; entries: MappingEntry[] }[] = []
@@ -611,14 +676,15 @@ async function applyDecisions(
       const now = (await loadDecisions(supabase, clientId))?.get(d.meaning)
       if (now && reopenReason(now, documentIds, rowKeys, rulesSince) === null) {
         mapping.push(...decisionEntries(now, comparison))
-        const lines = now.possible.filter((p) => rowKeys.has(p.rowKey))
+        const lines = shownLines(now.possible, rowKeys)
         if (lines.length) possible[d.meaning] = lines
         continue
       }
     }
-    const entries = d.entries.map((e) => ({ ...e, confirmedAt: at }))
+    const entries = [...d.entries.map((e) => ({ ...e, confirmedAt: at })), ...aiChosenEntries(d.meaning, d.possible, comparison, at)]
     mapping.push(...entries)
-    if (d.possible.length) possible[d.meaning] = d.possible
+    const lines = shownLines(d.possible, rowKeys)
+    if (lines.length) possible[d.meaning] = lines
     fresh.push({ decision: d, entries })
   }
   await copyDecisionsToMapping(supabase, clientId, comparison, kept, fresh, at)

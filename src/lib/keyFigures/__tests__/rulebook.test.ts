@@ -46,7 +46,7 @@ describe('rule 4: never automatic', () => {
   it('lines naming nobody, and suspense', () => {
     for (const label of ['Loan', 'Loans', 'Loan 2019', 'Loan - 2023', 'Other Loan']) expect(neverAutomatic(label, false)).toMatch(/naming nobody/)
     expect(neverAutomatic('Drawings', false)).toMatch(/Drawings naming nobody/)
-    expect(neverAutomatic('Owner A Drawings', false)).toMatch(/owner account naming nobody/)
+    expect(neverAutomatic('Owner A Drawings', false)).toMatch(/no owner on record/)
     expect(neverAutomatic('Suspense', false)).toMatch(/suspense/i)
     expect(neverAutomatic('Jane Example - Drawings', false)).toBeNull()
     expect(neverAutomatic('Loan - Director', false)).toBeNull()
@@ -64,7 +64,7 @@ describe('"Owner A" lines: the client’s own account only with a sole owner on 
   it('automatic with one owner; a possible line with several, or none on record', () => {
     expect(neverAutomatic('Owner A Drawings', false, ['Pat Example'])).toBeNull()
     expect(neverAutomatic('Owner A Funds Introduced', false, ['Pat Example'])).toBeNull()
-    expect(neverAutomatic('Owner A Drawings', false, ['Pat Example', 'Sam Other'])).toBe('An owner account naming nobody, and the client has 2 directors or owners on record.')
-    expect(neverAutomatic('Owner A Drawings', false, [])).toBe('An owner account naming nobody, and no director or owner is on record.')
+    expect(neverAutomatic('Owner A Drawings', false, ['Pat Example', 'Sam Other'])).toBe('Not counted: several owners on record, so it’s unclear whose account it is.')
+    expect(neverAutomatic('Owner A Drawings', false, [])).toBe('Not counted: no owner on record, so it’s unclear whose account it is.')
   })
 })

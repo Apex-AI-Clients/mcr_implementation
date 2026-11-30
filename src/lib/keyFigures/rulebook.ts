@@ -14,11 +14,15 @@ import type { ComparisonRow } from '@/lib/printed/compare'
  *      account lines ("Matthew Trow - Drawings", "- Share of Profit", "- Capital Introduced") is one
  *      account: netted within the person, never across people.
  *   3. NAMES, matched by name and not by the exact label: the client, the trust, the trustee or
- *      related company, the directors, the beneficiaries.
- *   4. NEVER AUTOMATIC: lines naming nobody ("Loan", "Loans 2019", "Drawings", "Suspense") and loans
- *      naming someone else. At most a possible line, which staff decide. "Owner A" lines ("Owner A
- *      Drawings", "Owner A Funds Introduced") count as the client's own account only when the client
- *      is the sole director/owner on record (ownersOnRecord); otherwise they are possible lines too.
+ *      related company, the directors, the SHAREHOLDERS the balance sheet names ("Paid Up Share
+ *      Capital - <name>"), the beneficiaries: their loan lines count automatically, on the side their
+ *      section and sign say. A loan naming anyone else (an outside person or company) is never a
+ *      possible line: it is listed, neutrally, as not counted (the user, 29 Nov 2026).
+ *   4. NEVER AUTOMATIC: lines naming nobody ("Loan", "Other Loan", "Drawings") and loan look-alikes are
+ *      decided by the AI (asked twice); a suspense account is never counted. "Owner A" lines ("Owner A
+ *      Drawings", "Owner A Funds Introduced") count as the client's own account only when the client is
+ *      the sole director/owner on record (ownersOnRecord); otherwise they are never counted and never
+ *      sent to the AI: listed as not counted, which staff can still change (the user, 29 Nov 2026).
  */
 
 export type LoanSide = 'debit' | 'credit'
@@ -160,6 +164,16 @@ const SHARES_NAMED = /\b(share capital|shares?)\b[^-–]*[-–]\s*(.+)$/i
 /** "Profit Distribution - Jane Example", "Beneficiary - Jane Example". */
 const BENEFICIARY_NAMED = /\b(distributions?|beneficiar(y|ies)'?s?'?(\s+accounts?)?)\s*[-–:]\s*(.+)$/i
 
+/** The shareholders the balance sheet names ("Paid Up Share Capital - Tania Sultana"): related parties (rule 3). */
+export function shareholderNames(balanceSheetLabels: readonly string[]): string[] {
+  const names = new Map<string, string>()
+  for (const label of balanceSheetLabels) {
+    const s = SHARES_NAMED.exec(label.trim())
+    if (s && /[a-z]{2,}/i.test(s[2])) names.set(personKey(s[2]), s[2].trim())
+  }
+  return [...names.values()]
+}
+
 /**
  * The owners on record (rule 4's "sole owner"): the directors on file, and everyone the balance sheet
  * itself names as an owner: a shareholder ("Share Capital - <name>"), a person with their own account
@@ -198,9 +212,10 @@ export function neverAutomatic(label: string, named: boolean, owners: readonly s
   if (UNNAMED_LOAN.test(t)) return 'A loan naming nobody: no lender, person or vehicle is printed with it.'
   if (OWNER_A_LINE.test(t)) {
     if (owners.length === 1) return null
+    // Never counted and never sent to the AI (the user, 29 Nov 2026): listed as not counted; staff can still use it via "change".
     return owners.length === 0
-      ? 'An owner account naming nobody, and no director or owner is on record.'
-      : `An owner account naming nobody, and the client has ${owners.length} directors or owners on record.`
+      ? 'Not counted: no owner on record, so it’s unclear whose account it is.'
+      : 'Not counted: several owners on record, so it’s unclear whose account it is.'
   }
   if (DRAWINGS.test(t) && !personAccount(t) && !named) return 'Drawings naming nobody (money taken out by an owner).'
   return null

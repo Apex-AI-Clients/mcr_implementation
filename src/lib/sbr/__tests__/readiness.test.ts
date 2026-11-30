@@ -130,7 +130,7 @@ describe('financial statements', () => {
     )
   })
 
-  it('only a current period on file also needs more files; unconfirmed key figures are added to the same line, an uncertain scan still waits', () => {
+  it('only a current period on file also needs more files; key figures never need confirming; an uncertain scan still waits', () => {
     const current = computeReadiness(input({ financials: { comparison: null, read: { annualYears: [], currentPeriod: true, balanceSheet: true } } }))
     expect(statusOf(current, 'financials')).toMatchObject({
       status: 'needs_files',
@@ -139,7 +139,7 @@ describe('financial statements', () => {
     const unconfirmed = computeReadiness(input({ financials: { comparison: null, mappingConfirmed: false, read: { annualYears: ['FY2026'], currentPeriod: false, balanceSheet: true } } }))
     expect(statusOf(unconfirmed, 'financials')).toMatchObject({
       status: 'needs_files',
-      detail: 'Only one financial year is on file (FY2026): upload an earlier year to compare. Then confirm the key figures on the comparison page.',
+      detail: 'Only one financial year is on file (FY2026): upload an earlier year to compare.',
     })
     const held = computeReadiness(input({ financials: { comparison: null, heldReasons: ['Scanned pages not read yet'], read: { annualYears: ['FY2026'], currentPeriod: false, balanceSheet: true } } }))
     expect(statusOf(held, 'financials')).toMatchObject({ status: 'needs_review', detail: 'Being prepared: Scanned pages not read yet.' })
@@ -159,10 +159,10 @@ describe('financial statements', () => {
     expect(r.canPredict).toBe(false)
   })
 
-  it('is Needs review, pointing at the comparison page, until staff confirm the key figures', () => {
+  it('never waits for staff to confirm the key figures: the rules and the AI choose them (29 Nov 2026)', () => {
     const r = computeReadiness(input({ financials: { mappingConfirmed: false } }))
-    expect(statusOf(r, 'financials')).toMatchObject({ status: 'needs_review', href: '/clients/c1/financials-comparison' })
-    expect(r.canPredict).toBe(false)
+    expect(statusOf(r, 'financials')).toMatchObject({ status: 'ready', detail: null })
+    expect(r.canPredict).toBe(true)
   })
 
   it('never has a line under the heading, in any state but Needs review, Failed, or a note (totals to look at, fewer than two years)', () => {

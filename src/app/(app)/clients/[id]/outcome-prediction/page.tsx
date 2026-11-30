@@ -150,6 +150,8 @@ export default async function OutcomePredictionPage({ params }: Props) {
     directorLoanBalanceSheet: bsColumn ? balanceSheetLabel(bsColumn) : null,
     // Every balance sheet on file, by the same rule: context beside the input, never an input.
     directorLoanYears: directorLoanYears(keyFigures.detail.loanYears),
+    // Loans on the balance sheet not counted (outside lenders, lines the AI or staff left out): shown collapsed, neutral.
+    notCountedLoans: [...(keyFigures.figures.loan_receivable?.notCounted ?? []), ...(keyFigures.figures.loan_payable?.notCounted ?? [])],
     // Gross, payable and net, the printed lines behind them, and why it is not identified (sbr/directorLoan.ts).
     directorLoan: loanInput,
     mappingUrl: `/clients/${id}/financials-comparison/mapping`,

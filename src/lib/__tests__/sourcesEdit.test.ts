@@ -87,7 +87,7 @@ describe('printedLinesSource: one person\'s account', () => {
 
 describe('figureSourceFrom: a figure as the save route answers with it', () => {
   const comparison = { columns: [{ key: 'FY2025', kind: 'annual' as const, financialYear: 2025, periodStart: '2024-07-01', periodEnd: '2025-06-30' }], tables } as never
-  const figure = (cell: KeyFigure['cells'][string]): KeyFigure => ({ meaning: 'loan_receivable', label: 'Director loan account (Debit)', origin: [], cells: { FY2025: cell }, possible: [] })
+  const figure = (cell: KeyFigure['cells'][string]): KeyFigure => ({ meaning: 'loan_receivable', label: 'Director loan account (Debit)', origin: [], cells: { FY2025: cell }, possible: [], notCounted: [] })
 
   it('a figure with lines: the lines, the calculation, and the figure it can be edited as', () => {
     const line = (label: string, v: number) => ({ label, value: v, printed: v, source: place('d25', 2, `${label} ${v}`), hint: null })

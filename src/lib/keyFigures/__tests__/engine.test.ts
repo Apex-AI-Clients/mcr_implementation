@@ -46,14 +46,17 @@ describe('a trust with a beneficiary account, an unnamed loan and owner drawings
   it('counts the person\'s own account only; the unnamed "Loan" and the drawings are possible lines', () => {
     expect(kf.figures.loan_receivable?.cells.FY2025).toMatchObject({ value: 630_000, status: 'chosen' })
     expect(kf.figures.loan_receivable?.cells.FY2026).toMatchObject({ value: 730_000, status: 'chosen' })
-    expect(kf.figures.loan_receivable?.possible.map((p) => p.label).sort()).toEqual(['Loan', 'Owner A Drawings'])
+    // The unnamed "Loan" is for the AI; "Owner A" with several owners is listed as not counted, never sent (29 Nov 2026).
+    expect(kf.figures.loan_receivable?.possible.map((p) => p.label)).toEqual(['Loan'])
+    const ownerA = kf.figures.loan_receivable?.notCounted.find((p) => p.label === 'Owner A Drawings')
+    expect(ownerA?.why).toContain('Not counted: several owners on record, so it’s unclear whose account it is.')
     // The hint says where it is really printed (Current Liabilities), never "under Equity".
-    expect(kf.figures.loan_receivable?.possible.find((p) => p.label === 'Owner A Drawings')?.why).toContain('Printed as a negative amount under Current Liabilities')
+    expect(ownerA?.why).toContain('Printed as a negative amount under Current Liabilities')
   })
 
-  it('the prediction uses the same Debit, with the possible lines beside it, never a blocker', () => {
+  it('the prediction uses the same Debit; nothing is offered beside it (unclear lines are the AI\'s, 29 Nov 2026)', () => {
     expect(kf.prediction.directorLoanReceivable).toMatchObject({ value: 730_000, status: 'chosen', message: null })
-    expect(kf.prediction.directorLoanReceivable.possible.map((p) => p.label).sort()).toEqual(['Loan', 'Owner A Drawings'])
+    expect(kf.prediction.directorLoanReceivable.possible).toEqual([])
   })
 })
 
@@ -68,13 +71,12 @@ describe('"Owner A Drawings" with a sole owner on record', () => {
   })
 })
 
-describe('possible lines block a figure only when it has no value at all', () => {
-  it('waits with "use it?" when nothing is chosen', () => {
+describe('possible lines never block the prediction (29 Nov 2026)', () => {
+  it('nothing counted: the Debit is nil, with its note', () => {
     const c = sheet([r(['Liabilities'], 'Current Liabilities', 'heading', null, null), r(CL, 'Owner A Drawings', 'line', -400, null)])
     const auto = autoMapping(c, [], {})
     const kf = resolveKeyFigures({ comparison: c, mapping: auto.entries, possible: auto.possible, names: {} })
-    expect(kf.prediction.directorLoanReceivable.value).toBeNull()
-    expect(kf.prediction.directorLoanReceivable.message).toContain('“Owner A Drawings”: use it, or say it is not a loan account.')
+    expect(kf.prediction.directorLoanReceivable).toMatchObject({ value: 0, status: 'chosen', message: 'No director loan line is counted on the FY2026 balance sheet: nil.' })
   })
 })
 

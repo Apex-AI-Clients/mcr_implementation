@@ -339,23 +339,16 @@ describe('fixing a key figure in the source viewer', () => {
     expect(within(now).queryByRole('button', { name: 'Add Drawings - Keith to Director loan account (Debit)' })).toBeNull()
   })
 
-  it('a possible loan line offered to the SBR prediction also shows in the Debit pop-up (once), with the same actions', async () => {
-    // No key-figure possible line is passed: the line comes from the prediction's director loan input.
+  it('the SBR prediction offers no possible line beside the Debit (29 Nov 2026); the line can still be added from the PDF', async () => {
     const probe = renderPage([staff('loan_receivable', '', 'Loan - Director')])
-    const drawings = probe.key('Drawings - Keith')
+    const loanKey = probe.key('Loan - Director')
     cleanup()
-    const { srv, comparison } = renderPage([staff('loan_receivable', '', 'Loan - Director')])
-    const kf = resolveKeyFigures({ comparison, mapping: [staff('loan_receivable', probe.key('Loan - Director'), 'Loan - Director')], possible: {}, names: NAMES })
-    expect(kf.prediction.directorLoanReceivable.possible.map((p) => p.rowKey)).toEqual([drawings])
+    const { comparison } = renderPage([staff('loan_receivable', '', 'Loan - Director')])
+    const kf = resolveKeyFigures({ comparison, mapping: [staff('loan_receivable', loanKey, 'Loan - Director')], possible: {}, names: NAMES })
+    expect(kf.prediction.directorLoanReceivable.possible).toEqual([])
     const dialog = await openLoan('50')
-    const list = within(dialog).getByTestId('possible-lines')
-    expect(within(list).getAllByRole('button', { name: 'Use it' })).toHaveLength(1)
-    expect(within(list).getByText('“Drawings - Keith”')).toBeTruthy()
-    expect(within(list).getByRole('button', { name: 'Not a loan account' })).toBeTruthy()
-    await userEvent.click(within(list).getByRole('button', { name: 'Use it' }))
-    await waitFor(() => expect(screen.getByRole('dialog', { name: 'Where 70 comes from' })).toBeTruthy())
-    expect(srv.calls[0].body).toEqual({ selection: { loan_receivable: { rowKeys: [probe.key('Loan - Director'), drawings] } } })
-    expect(within(screen.getByRole('dialog')).queryByTestId('possible-lines')).toBeNull()
+    expect(within(dialog).queryByTestId('possible-lines')).toBeNull()
+    expect(await within(dialog).findByRole('button', { name: 'Add Drawings - Keith to Director loan account (Debit)' })).toBeTruthy()
   })
 
   it('the pill that adds a PDF line sits beside its own row, centred on it, never above another row', async () => {

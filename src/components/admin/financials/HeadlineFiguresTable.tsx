@@ -2,13 +2,13 @@
 
 import { useState } from 'react'
 import Link from 'next/link'
-import { AlertCircle, CheckCircle2, ClipboardCheck, HelpCircle, Pencil } from 'lucide-react'
+import { CheckCircle2, CircleDot, ClipboardCheck, Pencil } from 'lucide-react'
 import { Dialog } from '@/components/ui/Dialog'
 import { SourcedAmount } from '@/components/ui/SourcedAmount'
 import { cn } from '@/lib/utils'
 import { columnTitle, formatPrinted } from '@/lib/printed/csv'
 import { periodSourceCsv, sourceLines } from '@/lib/printed/periodSourceText'
-import { KEY_FIGURES, type Meaning } from '@/lib/printed/meanings'
+import type { Meaning } from '@/lib/printed/meanings'
 import type { MappingEntry } from '@/lib/printed/mapping'
 import type { PrintedComparison } from '@/lib/printed/compare'
 import { BEING_PREPARED, type HeadlineRow, type LineStatus } from '@/lib/printed/headline'
@@ -19,7 +19,8 @@ import type { PossibleLine } from '@/lib/printed/autoMapping'
 import { audBalance } from '@/lib/ica/types'
 import { formatBadgeDate } from '@/lib/ica/view'
 import { balanceLine, type IcaHeadlineCell } from '@/lib/ica/balanceAt'
-import { KeyFigureCard, isAutoSelected, keyFigureStatus } from './keyFigures/KeyFigureCard'
+import { KeyFigureCard, isAiChosen, isAutoSelected, keyFigureStatus } from './keyFigures/KeyFigureCard'
+import { NotCountedLines } from './keyFigures/NotCountedLines'
 import { FigureEditProvider } from './FigureEditProvider'
 
 /** How the headline figures are laid out (Gabby, 18 Nov 2026): one card per figure (the default), or a table. */
@@ -38,12 +39,14 @@ interface Props {
   possible?: Partial<Record<Meaning, PossibleLine[]>>
 }
 
+// Neutral: nothing on this page asks staff to act (the user, 29 Nov 2026). The figures come from the rules
+// and the AI; "Confirm key figures" and Change stay available, never required.
 const NO_POSSIBLE: NonNullable<Props['possible']> = {}
 
 const LOOK: Record<LineStatus, { icon: typeof CheckCircle2; className: string; label: string }> = {
-  confirmed: { icon: CheckCircle2, className: 'text-success', label: 'Confirmed' },
-  suggested: { icon: AlertCircle, className: 'text-warning', label: 'Suggested — check' },
-  not_found: { icon: HelpCircle, className: 'text-destructive', label: 'Not found — choose the line' },
+  confirmed: { icon: CheckCircle2, className: 'text-success', label: 'Chosen' },
+  suggested: { icon: CircleDot, className: 'text-foreground/45', label: 'Suggested' },
+  not_found: { icon: CircleDot, className: 'text-foreground/35', label: 'No line' },
 }
 
 /**
@@ -56,7 +59,6 @@ export function HeadlineFiguresTable({ clientId, basePath = `/clients/${clientId
   const [open, setOpen] = useState<Meaning | null>(null)
   const keyFigures = `${basePath}/financials-comparison/mapping`
   const entriesOf = (m: Meaning) => mapping.filter((e) => e.meaning === m)
-  const confirmed = KEY_FIGURES.filter((m) => keyFigureStatus(entriesOf(m.key), suggestions[m.key]) === 'confirmed').length
 
   return (
     <FigureEditProvider clientId={clientId} comparison={comparison} rows={rows} mapping={mapping} possible={possible} confirmUrl={keyFigures}>
@@ -64,9 +66,7 @@ export function HeadlineFiguresTable({ clientId, basePath = `/clients/${clientId
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-sm font-semibold text-foreground">Headline figures</h2>
         <div className="no-print flex flex-wrap items-center gap-2 text-xs">
-          <span className={cn('rounded-full px-2.5 py-1 font-medium', confirmed === KEY_FIGURES.length ? 'bg-success/15 text-success' : 'bg-warning/15 text-warning')}>
-            {confirmed}/{KEY_FIGURES.length} key figures confirmed
-          </span>
+{/* No "x/5 key figures confirmed": figures chosen by the rules or the AI need nothing from staff (29 Nov 2026). */}
           <Link
             href={keyFigures}
             className="inline-flex items-center gap-1.5 rounded-md border border-border/60 px-2.5 py-1 font-medium text-foreground/80 hover:bg-surface/60 hover:text-foreground"
@@ -185,23 +185,20 @@ function LineLabel({ row, meaning, onOpen }: { row: HeadlineRow; meaning: Meanin
           <Icon className={cn('h-3.5 w-3.5', look.className)} aria-hidden />
         </button>
       </span>
-      {row.status === 'not_found' && (
-        <button type="button" onClick={() => onOpen(meaning)} className="no-print block text-[11px] font-normal text-destructive hover:underline">
-          No printed line matched — choose the line
-        </button>
-      )}
+      {row.status === 'not_found' && !row.notPrinted && <span className="block text-[11px] font-normal text-foreground/50">No line counted</span>}
       {row.status === 'suggested' && (
-        <button type="button" onClick={() => onOpen(meaning)} className="no-print block text-[11px] font-normal text-warning hover:underline">
-          Suggested line, not confirmed — check it
+        <button type="button" onClick={() => onOpen(meaning)} className="no-print block text-[11px] font-normal text-foreground/55 hover:underline">
+          Suggested line — change
         </button>
       )}
       {row.notPrinted && <span className="block text-[11px] font-normal text-foreground/50">{isAutoSelected(row.entries) ? 'Auto-selected: not printed' : 'Confirmed: not printed'}</span>}
       {row.status === 'confirmed' && !row.notPrinted && (
         <button type="button" onClick={() => onOpen(meaning)} className="no-print inline-flex items-center gap-1 text-[11px] font-normal text-accent hover:underline">
           <Pencil className="h-3 w-3" aria-hidden />
-          {isAutoSelected(row.entries) ? 'Auto-selected — change' : 'Change'}
+          {isAiChosen(row.entries) ? 'Chosen by AI — change' : isAutoSelected(row.entries) ? 'Auto-selected — change' : 'Change'}
         </button>
       )}
+      <NotCountedLines lines={row.notCounted ?? []} />
     </>
   )
 }

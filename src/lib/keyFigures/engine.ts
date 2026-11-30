@@ -21,7 +21,7 @@ import { type LoanSide } from './rulebook'
  */
 
 /** Bumped whenever the engine's output can change for the same inputs (the release diff shows each change). */
-export const ENGINE_VERSION = 'key-figures-2026-11-30.1'
+export const ENGINE_VERSION = 'key-figures-2026-11-30.2'
 
 export type FigureStatus = 'chosen' | 'possible' | 'not_printed' | 'being_prepared' | 'none'
 
@@ -69,6 +69,12 @@ export interface KeyFigure {
   cells: Record<string, FigureCell>
   /** Lines staff may add ("Possible line — use it?"), with generated hints. Never counted until chosen. */
   possible: PossibleLine[]
+  /**
+   * Lines listed, neutrally, as not counted (the user, 29 Nov 2026): loans naming an outside person or
+   * company, lines the AI or staff left out. "Other loans on the balance sheet (not counted)": no button,
+   * no colour, never blocking.
+   */
+  notCounted: PossibleLine[]
 }
 
 export interface PredictionInput {
@@ -205,9 +211,13 @@ export function resolveKeyFigures({ comparison, mapping, possible, names, dismis
   const figures: KeyFigures['figures'] = {}
   // Every meaning: the SBR key figures and the CVL forms' balance sheet lines.
   for (const { key: meaning } of MEANINGS) {
-    const offered = (possible[meaning] ?? []).filter((p) => !dismissed.has(`${meaning}|${p.rowKey}`))
+    const lines = possible[meaning] ?? []
+    // A line staff said is not a loan account (migration 0062) is listed as not counted, never offered again.
+    const outOf = (p: PossibleLine) => p.notCounted || dismissed.has(`${meaning}|${p.rowKey}`)
+    const offered = lines.filter((p) => !outOf(p))
+    const notCounted = lines.filter(outOf).map((p) => (p.notCounted ? p : { ...p, notCounted: true as const, why: 'Staff said it is not a loan account.' }))
     const cells = figureCells(comparison, mapping, meaning, offered.length > 0, proofs)
-    figures[meaning] = { meaning, label: MEANING[meaning].label, origin: origin(mapping.filter((e) => e.meaning === meaning)), cells, possible: offered }
+    figures[meaning] = { meaning, label: MEANING[meaning].label, origin: origin(mapping.filter((e) => e.meaning === meaning)), cells, possible: offered, notCounted }
   }
 
   // The prediction's inputs: the latest balance sheet's figures, from the same reading as the periods above.

@@ -68,11 +68,12 @@ describe('ReadinessChecklist', () => {
     await waitFor(() => expect(readinessCalls()).toHaveLength(1))
   })
 
-  it('gives a Needs review item an Open button to the comparison page', () => {
-    const shown = readiness([item({ status: 'needs_review', detail: 'Confirm the key figures on the comparison page.' })])
+  it('says "Being prepared" (neutral) for a balance sheet still being prepared, with an Open link to the comparison page', () => {
+    const shown = readiness([item({ status: 'needs_review', detail: 'Being prepared: 1 scanned figure the two readings disagree on.' })])
     serverSays(shown)
     render(<ReadinessChecklist clientId="c1" readiness={shown} />)
-    expect(screen.getByText('Needs review')).toBeTruthy()
+    expect(screen.getByText('Being prepared')).toBeTruthy()
+    expect(screen.queryByText('Needs review')).toBeNull()
     expect(screen.getByRole('link', { name: /Open/ }).getAttribute('href')).toBe('/clients/c1/financials-comparison')
   })
 

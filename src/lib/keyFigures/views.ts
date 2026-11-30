@@ -61,6 +61,7 @@ export function headlineRowsFrom(kf: KeyFigures, mapping: MappingEntry[], ica: I
       entries,
       cells,
       needsAction: !!currentCell && currentCell.value === null && currentCell.status !== 'being_prepared' && (figure?.possible.length ?? 0) > 0,
+      notCounted: figure?.notCounted ?? [],
     }
   })
 }

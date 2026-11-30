@@ -1,6 +1,6 @@
 import type { ComparisonRow, PrintedComparison } from './compare'
 import type { Meaning } from './meanings'
-import { namesDirector, namesParty, neverAutomatic, OWNER_A_LINE, ownersOnRecord, personAccount, personKey, sideHint, sideOf, UNNAMED_LOAN } from '@/lib/keyFigures/rulebook'
+import { namesDirector, namesParty, neverAutomatic, OWNER_A_LINE, ownersOnRecord, personAccount, personKey, shareholderNames, sideHint, sideOf, UNNAMED_LOAN } from '@/lib/keyFigures/rulebook'
 
 // Moved to the rulebook (src/lib/keyFigures/rulebook.ts, 29 Nov 2026); re-exported for the modules that import them here.
 export { namesDirector, namesParty, personAccount, personKey }
@@ -355,7 +355,8 @@ export function suggestMappingWithRules(comparison: PrintedComparison, names: Re
   const bs = comparison.tables.find((t) => t.kind === 'balance_sheet')?.rows ?? []
   const directors = names.directors ?? []
   // A trust's beneficiaries, as its balance sheet names them, are related parties too.
-  const parties = [...(names.parties ?? []), ...beneficiaryNames(bs.map((r) => r.label))]
+  // A trust's beneficiaries and the shareholders the balance sheet names are related parties too (rulebook rule 3).
+  const parties = [...(names.parties ?? []), ...beneficiaryNames(bs.map((r) => r.label)), ...shareholderNames(bs.map((r) => r.label))]
   const n = comparison.columns.length
   const lines = bs.filter((r) => r.style === 'line' && printedAnywhere(r))
   const taken = new Set<string>()
@@ -403,7 +404,8 @@ export function suggestMappingWithRules(comparison: PrintedComparison, names: Re
     groups.set(personKey(p.name), g)
   }
   const personRule = new Map<string, string>()
-  const personOffered: { rowKey: string; why: string }[] = []
+  // An outside person's own account lines: listed as not counted, never a possible line (rulebook rule 3).
+  const personOffered: { rowKey: string; why: string; outside?: true }[] = []
   const personTo: ComparisonRow[] = []
   const personBy: ComparisonRow[] = []
   for (const g of groups.values()) {
@@ -411,7 +413,7 @@ export function suggestMappingWithRules(comparison: PrintedComparison, names: Re
     const kinds = [...new Set(g.rows.map((r) => personAccount(r.label)!.kind))].join(', ')
     const reason = personRelatedReason(g.name, { directors, parties }, shares)
     if (!reason) {
-      for (const r of g.rows) personOffered.push({ rowKey: r.key, why: `“${g.name}”'s own account lines (${kinds}): not a director, beneficiary or the client on file.` })
+      for (const r of g.rows) personOffered.push({ rowKey: r.key, why: `“${g.name}”'s own account lines (${kinds}): not the client, a director, a shareholder, a beneficiary or a related company. Not counted.`, outside: true })
       g.rows.forEach((r) => taken.add(r.key))
       continue
     }
@@ -485,9 +487,12 @@ export function suggestMappingWithRules(comparison: PrintedComparison, names: Re
   const ownerLines = bs.filter(
     (r) => r.style === 'line' && printedAnywhere(r) && !keys_taken(r.key) && (unnamedDrawings(r) || ownerA(r) || ((isLiability(r) || isAsset(r)) && unnamedLoan(r))),
   )
+  // "Owner A" lines without a sole owner: listed as not counted (outside), never offered or sent to the AI.
   const offeredOn = (side: 'debit' | 'credit') =>
-    ownerLines.filter((r) => sideOf(r, latest(r)) === side).map((r) => ({ rowKey: r.key, why: `${neverAutomatic(r.label, false, owners) ?? ''} ${sideHint(r, latest(r))}`.trim() }))
-  const offered: Partial<Record<Meaning, { rowKey: string; why: string }[]>> = {
+    ownerLines
+      .filter((r) => sideOf(r, latest(r)) === side)
+      .map((r) => ({ rowKey: r.key, why: `${neverAutomatic(r.label, false, owners) ?? ''} ${sideHint(r, latest(r))}`.trim(), ...(ownerA(r) ? { outside: true as const } : {}) }))
+  const offered: Partial<Record<Meaning, { rowKey: string; why: string; outside?: true }[]>> = {
     total_current_assets: sections.current.filter((l) => l.possible).map((l) => ({ rowKey: l.rowKey, why: l.rule })),
     total_non_current_assets: sections.nonCurrent.filter((l) => l.possible).map((l) => ({ rowKey: l.rowKey, why: l.rule })),
     loan_receivable: [...personOffered, ...offeredOn('debit')],
@@ -524,7 +529,7 @@ export function suggestMappingWithRules(comparison: PrintedComparison, names: Re
             ...(loan && namesUnknownPerson(label, { directors, parties }) ? { unknownPerson: true } : {}),
           }
         }),
-        ...(offered[m] ?? []).filter((o) => !keys[m].includes(o.rowKey)).map((o) => ({ rowKey: o.rowKey, rule: o.why, possibleOnly: o.why })),
+        ...(offered[m] ?? []).filter((o) => !keys[m].includes(o.rowKey)).map((o) => ({ rowKey: o.rowKey, rule: o.why, possibleOnly: o.why, ...('outside' in o && o.outside ? { unknownPerson: true } : {}) })),
       ],
     ]),
   ) as Record<Meaning, SuggestedLine[]>

@@ -48,6 +48,7 @@ import { calculated, enteredByStaff, printedLinesSource, type AmountSource } fro
 import { LATE_LODGEMENT_RULE, LATE_LODGEMENT_SCOPE } from '@/lib/analysis/config'
 import { dateField } from '@/lib/dates'
 import { VerifiedBadge } from '@/components/admin/ica/IcaParts'
+import { NotCountedLines } from '@/components/admin/financials/keyFigures/NotCountedLines'
 import { directorLoanLabel, directorLoanFromAmount } from '@/lib/sbr/inputPrecedence'
 import {
   CREDITOR_LABEL_MAX,
@@ -75,6 +76,8 @@ interface InitialAuto {
   paymentDaysTo?: string | null
   /** The lodgement analysis page: the late lodgements and the ATO rows behind these three inputs. */
   lodgementUrl?: string
+  /** Loans on the balance sheet not counted (outside lenders, lines the AI or staff left out): collapsed, neutral. */
+  notCountedLoans?: { rowKey: string; label: string; value: number | null; column: string | null; why: string }[]
   directorLoanReceivableAmount: number
   /** No longer shown (Director loan at appointment follows the amount); accepted from older callers. */
   directorLoanDetected?: boolean | null
@@ -1147,6 +1150,7 @@ function InputPanel(props: InputPanelProps) {
                 notIdentified={{ message: '', candidates: [], possible: auto.directorLoan.possible.lines, confirmedRowKeys: auto.directorLoan.possible.confirmedRowKeys }}
               />
             )}
+            <NotCountedLines lines={auto.notCountedLoans ?? []} />
             <DirectorLoanYears years={auto.directorLoanYears ?? []} notIdentified={Boolean(auto.directorLoan?.notIdentified)} basis={auto.directorLoan?.basis ?? 'gross'} />
           </dl>
         </div>

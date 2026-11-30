@@ -202,9 +202,10 @@ describe('the confirmed mapping', () => {
     expect(debt).toMatchObject({ amount: 25, source: 'balance_sheet', description: 'Balance sheet (FY2025 balance sheet): “BAS Payable” + “PAYG Liability”' })
   })
 
-  it('gives the prediction nothing for a loan account nobody confirmed', () => {
+  it('a loan account with no counted line is nil, with its note: never waiting (29 Nov 2026)', () => {
     const c = comparison()
-    expect(predictionFinancials(c, []).loanReceivable).toBeNull()
+    expect(predictionFinancials(c, []).loanReceivable).toMatchObject({ amount: 0, note: 'No director loan line is counted on the FY2025 balance sheet: nil.' })
+    expect(predictionFinancials(c, []).notIdentified.loanReceivable).toBeUndefined()
     expect(creditorDebt({ icaRows: null, mappedAto: null }).amount).toBeNull()
   })
 
@@ -418,7 +419,7 @@ describe('director loan accounts printed under liabilities (the old reader\'s si
     expect(f.loanReceivable).toMatchObject({ amount: 0, lines: [], note: 'Not printed on the FY2025 balance sheet; printed in the FY2024 balance sheet as $5,000.' })
   })
 
-  it('never a silent $0 when the latest balance sheet prints a line like a loan or drawings: "use it, or not a loan account", and wait', () => {
+  it('the chosen lines gone from the latest balance sheet: nil, saying where they were last printed; never waiting on a possible line', () => {
     const report = (id: string, year: number, rows: PrintedRow[]): ComparisonDocument => ({
       documentId: id,
       filename: `${id}.pdf`,
@@ -438,16 +439,8 @@ describe('director loan accounts printed under liabilities (the old reader\'s si
     // "Loans from Directors" is the confirmed Credit line: never a candidate. The drawings are.
     const mapping = entries(c, { loan_receivable: ['Loan - Director'], loan_payable: ['Loans from Directors'] })
     const f = predictionFinancials(c, mapping)
-    expect(f.loanReceivable).toBeNull()
-    expect(f.notIdentified.loanReceivable?.message).toBe(
-      "The confirmed lines aren't on the FY2025 balance sheet. The prediction uses the latest balance sheet (FY2025 balance sheet), which prints “Owner A Drawings”: use it, or say it is not a loan account.",
-    )
-    expect(f.notIdentified.loanReceivable?.possible).toEqual([
-      { rowKey: expect.any(String), label: 'Owner A Drawings', value: -4_000, hint: 'Printed as a negative amount under Equity: owed to the company (Director loan account, Debit).' },
-    ])
-    // Staff said "Not a loan account": now $0, with where it was last printed.
-    const dismissed = new Set([`loan_receivable|${f.notIdentified.loanReceivable!.possible![0].rowKey}`])
-    expect(predictionFinancials(c, mapping, {}, dismissed).loanReceivable).toMatchObject({ amount: 0, note: 'Not printed on the FY2025 balance sheet; printed in the FY2024 balance sheet as $5,000.' })
+    expect(f.notIdentified.loanReceivable).toBeUndefined()
+    expect(f.loanReceivable).toMatchObject({ amount: 0, note: 'Not printed on the FY2025 balance sheet; printed in the FY2024 balance sheet as $5,000.' })
   })
 
   it('drawings printed POSITIVE under Equity are a Credit (MBM "Owner A Drawings 44,952.22"): never a Debit candidate, so the Debit does not wait on them', () => {

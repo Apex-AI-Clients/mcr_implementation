@@ -92,7 +92,7 @@ describe('Confirm key figures', () => {
     // Four of five: income tax waits for its possible line.
     expect(screen.getByText('4 of 5 confirmed')).toBeTruthy()
     const tax = cardOf('Income tax payable')
-    expect(within(tax).getByText('Check the possible line')).toBeTruthy()
+    expect(within(tax).getByText('A possible line, if you want it')).toBeTruthy()
     expect(tax.textContent).toContain('Possible line: “GST” $20 (FY2025)')
     await user.click(within(tax).getByRole('button', { name: 'Use it?' }))
     expect(sentSelection()).toEqual({ income_tax_payable: { rowKeys: [key('GST')] } })
