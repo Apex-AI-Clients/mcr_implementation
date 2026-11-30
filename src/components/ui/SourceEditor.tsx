@@ -59,5 +59,3 @@ export interface SourceEditor {
 }
 
 export const SourceEditorContext = createContext<SourceEditor | null>(null)
-
-export const LAST_LINE_NOTE = 'A figure needs at least one line. To say it is not printed, use Confirm key figures.'
