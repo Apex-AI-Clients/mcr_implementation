@@ -23,6 +23,9 @@ import type { ComparisonRow } from '@/lib/printed/compare'
  *      Drawings", "Owner A Funds Introduced") count as the client's own account only when the client is
  *      the sole director/owner on record (ownersOnRecord); otherwise they are never counted and never
  *      sent to the AI: listed as not counted, which staff can still change (the user, 29 Nov 2026).
+ *   5. NET PER PERSON (the user, 30 Nov 2026): the director loan owed to the company is each person's
+ *      Debit less that same person's Credit, the positive results added up; never one person's or
+ *      entity's balance against another's (netPerPerson).
  */
 
 export type LoanSide = 'debit' | 'credit'
@@ -219,4 +222,84 @@ export function neverAutomatic(label: string, named: boolean, owners: readonly s
   }
   if (DRAWINGS.test(t) && !personAccount(t) && !named) return 'Drawings naming nobody (money taken out by an owner).'
   return null
+}
+
+// ─── Rule 5: the director loan, net per person ────────────────────────────────
+
+/** A loan account line on its side (value positive as the side counts it), with the person's own lines it adds up. */
+export interface SidedLoanLine {
+  label: string
+  value: number
+  parts?: readonly { label: string }[]
+}
+
+/** One person's (or entity's) loan account: what they owe the company less what it owes them. */
+export interface PersonLoan {
+  /** Null: a line naming nobody, its own account (it never offsets another line). */
+  name: string | null
+  /** Owed TO the company (the Debit lines). */
+  debit: number
+  /** Owed BY the company (the Credit lines). */
+  credit: number
+  /** Debit less credit: positive owed to the company, negative owed by it. */
+  net: number
+  debitLines: string[]
+  creditLines: string[]
+}
+
+/** "Loan - Director", "Director's Loan": the director's own line, naming no one. */
+const DIRECTOR_ROLE_LINE = /\bdirectors?\b/i
+/** "Shareholder Loan", "Owner's Funds": an owner's own line, naming no one. */
+const OWNER_ROLE_LINE = /\b(shareholders?|owners?|proprietors?)\b/i
+
+/**
+ * Whose loan account a line is: a person's own account lines (rule 2), else a director, then any
+ * other related party the line names (rule 3), else, for a line naming only the role ("Loan -
+ * Director", "Owner A Drawings"), the sole director or owner on record. Null: nobody can be told.
+ */
+export function loanLinePerson(
+  line: Pick<SidedLoanLine, 'label' | 'parts'>,
+  { directors = [], parties = [], owners = [] }: { directors?: readonly string[]; parties?: readonly string[]; owners?: readonly string[] },
+): string | null {
+  const own = personAccount(line.parts?.[0]?.label ?? line.label)
+  // A person's own account: the director's name when it is a director's ("Michael" for "Michael Gray").
+  if (own) return directors.find((d) => namesDirector(own.name, [d])) ?? own.name
+  const label = line.label.trim()
+  const director = directors.find((d) => namesDirector(label, [d]))
+  if (director) return director
+  const party = parties.find((p) => namesParty(label, [p]))
+  if (party) return directors.find((d) => namesDirector(party, [d])) ?? party
+  if (DIRECTOR_ROLE_LINE.test(label) && directors.length === 1) return directors[0]
+  if ((OWNER_A_LINE.test(label) || OWNER_ROLE_LINE.test(label)) && owners.length === 1) return owners[0]
+  return null
+}
+
+const round2 = (n: number) => Math.round(n * 100) / 100
+
+/**
+ * The director loan owed to the company, NET PER PERSON (the user, 30 Nov 2026): each person's Debit
+ * less that same person's Credit; the positive results added up. One person's or entity's balance is
+ * never netted against another's: a director's own accounts offset each other (Debit $130,167.87 less
+ * Credit $40,667.15 = $89,500.72), another party's Credit never reduces what a director owes. A line
+ * naming nobody is its own account. Pure.
+ */
+export function netPerPerson(
+  debit: readonly SidedLoanLine[],
+  credit: readonly SidedLoanLine[],
+  who: (line: SidedLoanLine) => string | null,
+): { amount: number; persons: PersonLoan[] } {
+  const persons = new Map<string, PersonLoan>()
+  let unnamed = 0
+  const add = (line: SidedLoanLine, side: 'debit' | 'credit') => {
+    const name = who(line)
+    const key = name ? personKey(name) : `#${unnamed++}`
+    const p = persons.get(key) ?? { name, debit: 0, credit: 0, net: 0, debitLines: [], creditLines: [] }
+    p[side] = round2(p[side] + Math.max(0, line.value))
+    ;(side === 'debit' ? p.debitLines : p.creditLines).push(line.label.trim())
+    persons.set(key, p)
+  }
+  debit.forEach((l) => add(l, 'debit'))
+  credit.forEach((l) => add(l, 'credit'))
+  const list = [...persons.values()].map((p) => ({ ...p, net: round2(p.debit - p.credit) }))
+  return { amount: round2(list.reduce((s, p) => s + Math.max(0, p.net), 0)), persons: list }
 }

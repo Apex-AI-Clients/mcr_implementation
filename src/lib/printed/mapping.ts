@@ -1,7 +1,7 @@
 import type { CellSource, ComparisonColumn, ComparisonRow, PrintedComparison } from './compare'
 import { KEY_FIGURES, MEANING, MEANINGS, type Meaning } from './meanings'
 import { lineRank, personAccount, personKey, suggestMapping, type RelatedNames } from './dictionary'
-import { chosenOnOtherSideNote, onCreditSide, sideHint, sideOf, type LoanSide } from '@/lib/keyFigures/rulebook'
+import { chosenOnOtherSideNote, loanLinePerson, netPerPerson, onCreditSide, sideHint, sideOf, type LoanSide, type SidedLoanLine } from '@/lib/keyFigures/rulebook'
 import { SUBTRACTED } from './verify'
 import { comparisonProof, heldMessage } from './proof'
 import { dateText } from '@/lib/dates'
@@ -306,6 +306,8 @@ export interface LoanYear {
   owedTo: number | null
   /** Owed by the company; null: not identified for that year. */
   owedBy: number | null
+  /** Net per person (rulebook rule 5): each person's Debit less their own Credit, the positive results added up; null with owedTo. */
+  perPerson: number | null
 }
 
 /**
@@ -313,11 +315,16 @@ export interface LoanYear {
  * oldest first, by the same rules as the prediction's (which uses only the
  * latest). For staff, beside the prediction's figure: context, not an input.
  */
-export function loanHistory(comparison: PrintedComparison, mapping: MappingEntry[]): LoanYear[] {
+export function loanHistory(
+  comparison: PrintedComparison,
+  mapping: MappingEntry[],
+  personOf: (line: SidedLoanLine) => string | null = (line) => loanLinePerson(line, {}),
+): LoanYear[] {
   return balanceSheetColumns(comparison).map((i) => {
     const { to, by } = loanSidesAt(comparison, mapping, i)
     const column = comparison.columns[i]
-    return { column, label: balanceSheetLabel(column), owedTo: to?.amount ?? null, owedBy: by?.amount ?? null }
+    const perPerson = to ? netPerPerson(to.lines, by?.lines ?? [], personOf).amount : null
+    return { column, label: balanceSheetLabel(column), owedTo: to?.amount ?? null, owedBy: by?.amount ?? null, perPerson }
   })
 }
 

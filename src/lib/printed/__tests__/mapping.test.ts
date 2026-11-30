@@ -495,7 +495,11 @@ describe('director loan accounts printed under liabilities (the old reader\'s si
     // The prediction: nothing on the latest (proven) balance sheet looks like a loan, so $0 with a note.
     expect(predictionFinancials(c, mapping).loanReceivable).toMatchObject({ amount: 0, lines: [] })
     expect(directorLoanYears(years, 'gross').map((y) => y.amount)).toEqual([9_000, 5_000, null])
-    expect(directorLoanYears(years, 'net').map((y) => y.amount)).toEqual([8_000, 3_000, null])
+    // Net per person (30 Nov 2026): "Funds Introduced" names nobody, so it is its own account and offsets no one.
+    expect(directorLoanYears(years, 'net').map((y) => y.amount)).toEqual([9_000, 5_000, null])
+    // Named as the director's own, it offsets the director's Debit that year.
+    const own = loanHistory(c, mapping, (l) => (/director|funds introduced/i.test(l.label) ? 'Pat Example' : null))
+    expect(directorLoanYears(own, 'net').map((y) => y.amount)).toEqual([8_000, 3_000, null])
   })
 
   it('shows $0 when the mapped line prints "-" (nil)', () => {

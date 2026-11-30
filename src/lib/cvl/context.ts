@@ -4,6 +4,7 @@ import type { MappedLine } from '@/lib/printed/mapping'
 import { keyFiguresFor, loadKeyFigureInputs } from '@/lib/keyFigures/store'
 import { latestBalanceSheetFrom } from '@/lib/keyFigures/views'
 import type { KeyFigures } from '@/lib/keyFigures/engine'
+import type { PersonLoan } from '@/lib/keyFigures/rulebook'
 import type { Meaning } from '@/lib/printed/meanings'
 import { loadAtoAccounts, type AtoAccountsOverview } from '@/lib/analysis/atoAccount/store'
 import { readSavedCreditors, type CreditorRow } from '@/lib/sbr/creditors'
@@ -74,6 +75,12 @@ export interface CvlContext {
   accountant: { companyName: string | null; contactPerson: string | null; phone: string | null; email: string | null } | null
   /** The latest balance sheet's confirmed lines, per meaning: only those with a figure. */
   balanceSheet: Partial<Record<Meaning, BalanceSheetFigure>>
+  /**
+   * The director loan net per person (rulebook rule 5, the user, 30 Nov 2026), from the same result as the SBR
+   * prediction: owed to the company (each person's Debit less their own Credit, the positive results added up) and
+   * each person's account. Null: no balance sheet, or still being prepared.
+   */
+  directorLoan?: { amount: number; persons: PersonLoan[] } | null
   atoAccounts: AtoAccountsOverview
   /** The creditor rows saved with the SBR prediction, when there is one. */
   sbrCreditors: CreditorRow[]
@@ -100,6 +107,13 @@ const BALANCE_SHEET_MEANINGS: Meaning[] = [
  */
 export function latestBalanceSheet(keyFigures: KeyFigures): Partial<Record<Meaning, BalanceSheetFigure>> {
   return latestBalanceSheetFrom(keyFigures, BALANCE_SHEET_MEANINGS)
+}
+
+/** The director loan net per person, as the SBR prediction uses it; null when it is not identified (or held). Pure. */
+export function directorLoanPerPerson(keyFigures: KeyFigures): CvlContext['directorLoan'] {
+  const loan = keyFigures.detail.directorLoan
+  if (loan.notIdentified || keyFigures.prediction.directorLoanReceivable.value === null || loan.basis !== 'net') return null
+  return { amount: loan.net, persons: loan.persons ?? [] }
 }
 
 export async function loadCvlContext(supabase: ServerClient, clientId: string): Promise<CvlContext> {
@@ -160,6 +174,7 @@ export async function loadCvlContext(supabase: ServerClient, clientId: string): 
         }
       : null,
     balanceSheet: latestBalanceSheet(keyFigures),
+    directorLoan: directorLoanPerPerson(keyFigures),
     atoAccounts,
     sbrCreditors: readSavedCreditors(prediction.data?.creditors ?? null)?.rows ?? [],
     settings,

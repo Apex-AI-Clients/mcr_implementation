@@ -69,8 +69,9 @@ export function checkInvariants(kf: KeyFigures, comparison?: PrintedComparison):
   const failures: InvariantFailure[] = []
   const checked: InvariantReport['checked'] = { prediction_debit: 0, views_match: 0, asset_totals: 0, person_accounts: 0 }
 
-  // 1. The prediction's director loan receivable is the comparison's latest Debit, less the Credit when the basis is net
-  // (never below $0; a side with no line is $0 there).
+  // 1. The prediction's director loan receivable is the comparison's latest Debit; on the net basis, net per person
+  // (rulebook rule 5): the people's Debits and Credits add up to the comparison's Debit and Credit, and the prediction
+  // is each person's Debit less their own Credit, the positive results added up (a side with no line is $0 there).
   const latest = kf.detail.financials.balanceSheet?.column.key ?? null
   const predicted = kf.prediction.directorLoanReceivable.value
   const page = latest ? kf.figures.loan_receivable?.cells[latest] : undefined
@@ -79,14 +80,17 @@ export function checkInvariants(kf: KeyFigures, comparison?: PrintedComparison):
   if (latest && predicted !== null && page && page.status !== 'being_prepared' && !(net && credit?.status === 'being_prepared')) {
     checked.prediction_debit++
     const debit = page.value ?? 0
-    const expected = net ? Math.max(0, Math.round((debit - (credit?.value ?? 0)) * 100) / 100) : debit
-    if (cents(predicted) !== cents(expected)) {
+    const persons = kf.detail.directorLoan.persons ?? []
+    const sum = (f: (p: (typeof persons)[number]) => number) => Math.round(persons.reduce((s, p) => s + f(p), 0) * 100) / 100
+    const expected = net ? sum((p) => Math.max(0, p.net)) : debit
+    const covered = !net || (cents(sum((p) => p.debit)) === cents(debit) && cents(sum((p) => p.credit)) === cents(credit?.value ?? 0))
+    if (cents(predicted) !== cents(expected) || !covered) {
       failures.push({
         check: 'prediction_debit',
         period: latest,
         figures: net ? ['prediction', 'loan_receivable', 'loan_payable'] : ['prediction', 'loan_receivable'],
         detail: net
-          ? `prediction ${predicted} ≠ comparison Debit ${page.value ?? '—'} less Credit ${credit?.value ?? '—'} = ${expected} (${latest})`
+          ? `prediction ${predicted} ≠ net per person ${expected}, or the people's Debit ${sum((p) => p.debit)} / Credit ${sum((p) => p.credit)} ≠ comparison Debit ${page.value ?? '—'} / Credit ${credit?.value ?? '—'} (${latest})`
           : `prediction ${predicted} ≠ comparison Debit ${page.value ?? '—'} (${latest})`,
       })
     }
