@@ -2,7 +2,7 @@
 
 import { useMemo, useState, type ReactNode } from 'react'
 import { useRouter } from 'next/navigation'
-import { LAST_LINE_NOTE, SourceEditorContext, type EditOutcome, type FigureEditState, type SourceEditor } from '@/components/ui/SourceEditor'
+import { SourceEditorContext, type EditOutcome, type FigureEditState, type SourceEditor } from '@/components/ui/SourceEditor'
 import type { PrintedComparison } from '@/lib/printed/compare'
 import { formatPrinted } from '@/lib/printed/csv'
 import { MEANING, type Meaning } from '@/lib/printed/meanings'
@@ -119,8 +119,11 @@ export function FigureEditProvider({ clientId, comparison, rows, mapping, possib
       async remove(edit, rowKey) {
         const m = edit.meaning
         const lines = linesOf(m, answered)
-        if (lines.length <= 1) return fail(LAST_LINE_NOTE)
-        if (!isLoan(m)) return put(edit, answer(m, { rowKeys: lines.filter((k) => k !== rowKey) }))
+        // The last line too: the figure is then "not printed" (the owner, 30 Nov 2026).
+        if (!isLoan(m)) {
+          const rest = lines.filter((k) => k !== rowKey)
+          return put(edit, answer(m, rest.length ? { rowKeys: rest } : { none: true }))
+        }
         // A loan line sits on the side its section and sign say, whichever side it was chosen for: take it off the one that holds it.
         const holder = LOAN_SIDES.find((s) => choiceOf(s, answered).rowKeys.includes(rowKey)) ?? m
         const held = choiceOf(holder, answered).rowKeys.includes(rowKey) ? choiceOf(holder, answered).rowKeys : lines

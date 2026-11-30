@@ -9,7 +9,7 @@ import { locateLine, type Box } from '@/lib/pdf/locateLine'
 import type { ViewerPage, ViewerPdf } from '@/lib/pdf/viewerPdf'
 import { Button } from './Button'
 import { Dropdown } from './Dropdown'
-import { LAST_LINE_NOTE, SourceEditorContext, type EditOutcome } from './SourceEditor'
+import { SourceEditorContext, type EditOutcome } from './SourceEditor'
 
 /**
  * The source viewer: a wide pop-up opened from an amount's ⓘ. Left, how the
@@ -106,8 +106,12 @@ function ViewerDialog({ source: shownSource, label: shownLabel, onClose, shown, 
   const [live, setLive] = useState<EditOutcome | null>(null)
   const source = live?.source ?? shownSource
   const label = live?.amount ?? shownLabel
-  const hasPdf = source.link?.kind === 'pdf'
-  const linkDoc = source.link?.kind === 'pdf' ? source.link : null
+  // An editable figure keeps its PDF after its last line is removed, so the right line can be added from it.
+  const shownPdf = source.link?.kind === 'pdf' ? source.link : null
+  const lastPdf = useRef(shownPdf)
+  if (shownPdf) lastPdf.current = shownPdf
+  const linkDoc = shownPdf ?? (source.edit ? lastPdf.current : null)
+  const hasPdf = !!linkDoc
   const editMeaning = source.edit?.meaning
   const editColumn = source.edit?.column
   const edit = useMemo(() => (editMeaning && editColumn ? { meaning: editMeaning, column: editColumn } : null), [editMeaning, editColumn])
@@ -182,17 +186,14 @@ function ViewerDialog({ source: shownSource, label: shownLabel, onClose, shown, 
   const figureName = editState?.figure ?? ''
   function remove(rowKey: string, name: string) {
     if (!editor || !edit || !editState || busy) return
-    if (editState.lines.length <= 1) return setProblem(LAST_LINE_NOTE)
-    if (!window.confirm(`Remove “${name}” from ${figureName}? This changes the figure for every year.`)) return
+    // Removes straight away, the last line too (the figure is then "not printed"), no confirm (the owner, 30 Nov 2026); "+ Add" in the PDF puts it back.
     void run(`remove:${rowKey}`, () => editor.remove(edit, rowKey), `Removed “${name}” from ${figureName}.`)
   }
   function add(rowKey: string, name: string) {
     if (!editor || !edit || !editState || busy) return
-    const ask = editState.multiple
-      ? `Add “${name}” to ${figureName}? This changes the figure for every year.`
-      : `Use “${name}” as ${figureName}? It replaces the current line and changes the figure for every year.`
-    if (!window.confirm(ask)) return
-    void run(`add:${rowKey}`, () => editor.add(edit, rowKey), `Added “${name}” to ${figureName}.`)
+    // Adds straight away, no confirm (the owner, 30 Nov 2026); "−" takes it out again.
+    const done = editState.multiple ? `Added “${name}” to ${figureName}.` : `Used “${name}” as ${figureName}.`
+    void run(`add:${rowKey}`, () => editor.add(edit, rowKey), done)
   }
   function use(rowKey: string, name: string) {
     if (!editor || !edit || busy) return

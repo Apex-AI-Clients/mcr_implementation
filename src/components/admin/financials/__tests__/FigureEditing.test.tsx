@@ -151,11 +151,11 @@ describe('fixing a key figure in the source viewer', () => {
     expect(within(dialog).getByText('$50.00 + $20.00 = $70.00')).toBeTruthy()
   })
 
-  it('− asks first, saves the remaining lines for every year, and shows the server\'s new figure at once', async () => {
+  it('− saves at once (no question), the remaining lines for every year, and shows the server\'s new figure at once', async () => {
     const { srv, key } = renderPage([staff('loan_receivable', '', 'Loan - Director'), staff('loan_receivable', '', 'Drawings - Keith')])
     const dialog = await openLoan('70')
     await userEvent.click(within(dialog).getByRole('button', { name: 'Remove Drawings - Keith from Director loan account (Debit)' }))
-    expect(window.confirm).toHaveBeenCalledWith('Remove “Drawings - Keith” from Director loan account (Debit)? This changes the figure for every year.')
+    expect(window.confirm).not.toHaveBeenCalled()
     await waitFor(() => expect(screen.getByRole('dialog', { name: 'Where 50 comes from' })).toBeTruthy())
     expect(srv.calls).toEqual([{ url: '/api/admin/clients/client-1/line-mapping', method: 'PUT', body: { selection: { loan_receivable: { rowKeys: [key('Loan - Director')] } } } }])
     const now = screen.getByRole('dialog', { name: 'Where 50 comes from' })
@@ -165,22 +165,17 @@ describe('fixing a key figure in the source viewer', () => {
     expect(refresh).toHaveBeenCalled()
   })
 
-  it('does nothing when the question is answered No', async () => {
-    vi.mocked(window.confirm).mockReturnValue(false)
-    const { srv } = renderPage([staff('loan_receivable', '', 'Loan - Director'), staff('loan_receivable', '', 'Drawings - Keith')])
-    const dialog = await openLoan('70')
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Remove Drawings - Keith from Director loan account (Debit)' }))
-    expect(srv.calls).toEqual([])
-    expect(screen.getByRole('dialog', { name: 'Where 70 comes from' })).toBeTruthy()
-  })
-
-  it('the last line cannot be removed: a short note, no question, no save', async () => {
+  it('the last line can be removed: the figure is saved as not printed and the PDF stays open to add the right line', async () => {
     const { srv } = renderPage([staff('loan_receivable', '', 'Loan - Director')])
     const dialog = await openLoan('50')
     await userEvent.click(within(dialog).getByRole('button', { name: 'Remove Loan - Director from Director loan account (Debit)' }))
-    expect((await within(dialog).findByRole('alert')).textContent).toBe('A figure needs at least one line. To say it is not printed, use Confirm key figures.')
     expect(window.confirm).not.toHaveBeenCalled()
-    expect(srv.calls).toEqual([])
+    await waitFor(() => expect(srv.calls).toHaveLength(1))
+    expect(srv.calls[0].body).toEqual({ selection: { loan_receivable: { none: true } } })
+    const now = screen.getByRole('dialog')
+    expect(within(now).queryByRole('alert')).toBeNull()
+    // The PDF is still there, with "+ Add" on its lines.
+    expect(await within(now).findByRole('button', { name: 'Add Drawings - Keith to Director loan account (Debit)' })).toBeTruthy()
   })
 
   it('a server refusal is said inline and the figure stays as it was', async () => {
@@ -230,14 +225,14 @@ describe('fixing a key figure in the source viewer', () => {
     expect(within(now).getByRole('button', { name: 'Remove Drawings - Keith from Director loan account (Debit)' })).toBeTruthy()
   })
 
-  it('"+" on a printed line in the PDF adds it (after a question) and the PDF then shows it as included', async () => {
+  it('"+" on a printed line in the PDF adds it at once (no question) and the PDF then shows it as included', async () => {
     const { srv, key } = renderPage([staff('loan_receivable', '', 'Loan - Director')])
     const dialog = await openLoan('50')
     const add = await within(dialog).findByRole('button', { name: 'Add Drawings - Keith to Director loan account (Debit)' })
     // A line the figure already has offers "Included" and "−" instead.
     expect(within(dialog).getByRole('button', { name: 'Remove Loan - Director from Director loan account (Debit) (line in the PDF)' })).toBeTruthy()
     await userEvent.click(add)
-    expect(window.confirm).toHaveBeenCalledWith('Add “Drawings - Keith” to Director loan account (Debit)? This changes the figure for every year.')
+    expect(window.confirm).not.toHaveBeenCalled()
     await waitFor(() => expect(screen.getByRole('dialog', { name: 'Where 70 comes from' })).toBeTruthy())
     expect(srv.calls[0].body).toEqual({ selection: { loan_receivable: { rowKeys: [key('Loan - Director'), key('Drawings - Keith')] } } })
     const now = screen.getByRole('dialog', { name: 'Where 70 comes from' })
@@ -299,7 +294,7 @@ describe('fixing a key figure in the source viewer', () => {
     const dialog = screen.getByRole('dialog')
     const use = await within(dialog).findByRole('button', { name: 'Use Total Assets for Total current assets' })
     await userEvent.click(use)
-    expect(window.confirm).toHaveBeenCalledWith('Use “Total Assets” as Total current assets? It replaces the current line and changes the figure for every year.')
+    expect(window.confirm).not.toHaveBeenCalled()
     await waitFor(() => expect(srv.calls).toHaveLength(1))
     expect(srv.calls[0].body).toEqual({ selection: { total_current_assets: { rowKeys: [key('Total Assets')] } } })
     await waitFor(() => expect(screen.getByRole('dialog', { name: 'Where 1,470 comes from' })).toBeTruthy())
