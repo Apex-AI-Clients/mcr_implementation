@@ -73,6 +73,19 @@ export function figureSourceFrom(figure: KeyFigure, comparison: PrintedCompariso
   return { ...printedLinesSource(label, statement, [], 0, { confirmUrl }), edit }
 }
 
+/**
+ * The source of a key figure's cell that shows "—" (no line used, or nothing printed that year): no lines, the
+ * statement's PDF for that column when there is one (so "+ Add" can pick a line from it), and the figure it can
+ * be edited as. Lets staff add a line to a figure that is not printed.
+ */
+export function figureBlankSource(meaning: Meaning, comparison: PrintedComparison, i: number, confirmUrl: string): AmountSource {
+  const column = comparison.columns[i]
+  const statement = `${STATEMENT_NAME[MEANING[meaning].statement]}, ${columnTitle(column).title}`
+  const base = printedLinesSource(headlineLabel(meaning), statement, [], 0, { confirmUrl })
+  const pdf = comparison.periodSources?.[i]?.statements.find((s) => s.statement === MEANING[meaning].statement)?.source
+  return { ...base, ...(pdf ? { link: { kind: 'pdf' as const, documentId: pdf.documentId, page: null } } : {}), edit: { meaning, column: column.key } }
+}
+
 interface LineSet {
   lines: { source: CellSource | null; parts?: { source: CellSource | null }[] }[]
 }

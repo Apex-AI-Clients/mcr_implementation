@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { comparisonDocuments, printedCandidates, printedLinesSource, rowKeyOfSource } from '../sources'
 import type { CellSource, ComparisonRow } from '@/lib/printed/compare'
 import type { PrintedRowStyle } from '@/lib/printed/types'
-import { figureSourceFrom } from '@/lib/keyFigures/figureSource'
+import { figureBlankSource, figureSourceFrom } from '@/lib/keyFigures/figureSource'
 import type { KeyFigure } from '@/lib/keyFigures/engine'
 
 /** Fixing a key figure in the viewer: which row a printed line is, which files, which rows a PDF page prints. Synthetic data. */
@@ -105,5 +105,23 @@ describe('figureSourceFrom: a figure as the save route answers with it', () => {
     const none = figureSourceFrom(figure({ value: null, status: 'none', lines: [] }), comparison, 0, '/mapping')
     expect(none.link).toEqual({ kind: 'href', href: '/mapping', label: 'Confirm key figures' })
     expect(none.edit?.column).toBe('FY2025')
+  })
+})
+
+describe('figureBlankSource: a key figure cell that shows a dash', () => {
+  const columns = [{ key: 'FY2025', kind: 'annual' as const, financialYear: 2025, periodStart: '2024-07-01', periodEnd: '2025-06-30' }]
+  const statements = [{ statement: 'balance_sheet', source: { documentId: 'd25', filename: 'd25.pdf', uploadedAt: '', kind: 'annual', label: 'Annual', header: '2025' }, chosen: null, alsoIn: [] }]
+
+  it('has no lines, can be edited as that figure and period, and carries the statement PDF so a line can be added', () => {
+    const s = figureBlankSource('loan_receivable', { columns, tables, periodSources: [{ column: 'FY2025', statements, endsDiffer: null }] } as never, 0, '/mapping')
+    expect(s.edit).toEqual({ meaning: 'loan_receivable', column: 'FY2025' })
+    expect(s.printed).toBeUndefined()
+    expect(s.link).toEqual({ kind: 'pdf', documentId: 'd25', page: null })
+  })
+
+  it('without a statement for the period: still editable, pointing to Confirm key figures', () => {
+    const s = figureBlankSource('loan_receivable', { columns, tables, periodSources: [{ column: 'FY2025', statements: [{ ...statements[0], source: null }], endsDiffer: null }] } as never, 0, '/mapping')
+    expect(s.edit?.column).toBe('FY2025')
+    expect(s.link).toEqual({ kind: 'href', href: '/mapping', label: 'Confirm key figures' })
   })
 })

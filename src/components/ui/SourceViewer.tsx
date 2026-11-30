@@ -58,8 +58,8 @@ interface SourceViewerProps {
   label: string
   open: boolean
   onClose: () => void
-  /** Focus goes back here on close (the ⓘ). */
-  returnFocus?: React.RefObject<HTMLElement | null>
+  /** Focus goes back here on close (the ⓘ); a function when the element is found only then (the ⓘ may be gone). */
+  returnFocus?: React.RefObject<HTMLElement | null> | (() => HTMLElement | null)
   /** "Copy this line" and the existing link, from SourcedAmount. */
   renderCopy?: (text: string) => ReactNode
   renderLink?: () => ReactNode
@@ -90,7 +90,7 @@ export function SourceViewer(props: SourceViewerProps) {
   // Focus back on the ⓘ as soon as it starts closing.
   const wasOpen = useRef(open)
   useEffect(() => {
-    if (wasOpen.current && !open) returnFocus?.current?.focus()
+    if (wasOpen.current && !open) (typeof returnFocus === 'function' ? returnFocus() : returnFocus?.current)?.focus()
     wasOpen.current = open
   }, [open, returnFocus])
 
@@ -183,6 +183,10 @@ function ViewerDialog({ source: shownSource, label: shownLabel, onClose, shown, 
       setBusy(null)
     }
   }
+  // A change can remove the button that had focus (a −); keep focus in the pop-up so Escape and Tab still work.
+  useEffect(() => {
+    if (live && panel.current && !panel.current.contains(document.activeElement)) panel.current.focus()
+  }, [live])
   const figureName = editState?.figure ?? ''
   function remove(rowKey: string, name: string) {
     if (!editor || !edit || !editState || busy) return
@@ -326,6 +330,16 @@ function ViewerDialog({ source: shownSource, label: shownLabel, onClose, shown, 
                     </p>
                   </div>
                 </div>
+              </Section>
+            )}
+
+            {figures.length === 0 && editState && (
+              <Section title="The printed lines">
+                <p className="text-[13px] text-foreground/80" data-testid="no-lines">
+                  {editState.lines.length === 0
+                    ? `No line is used for this figure now.${hasPdf ? ' Point at a line in the PDF to add it.' : ''}`
+                    : 'No line of this figure is printed for this period.'}
+                </p>
               </Section>
             )}
 

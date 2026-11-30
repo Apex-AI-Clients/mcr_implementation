@@ -1,6 +1,6 @@
 'use client'
 
-import { createContext } from 'react'
+import { createContext, type ReactNode } from 'react'
 import type { AmountSource, PrintedCandidate, PrintedDocument, SourceEdit } from '@/lib/sources'
 import type { CellSource } from '@/lib/printed/compare'
 
@@ -46,7 +46,20 @@ export interface EditOutcome {
   state: FigureEditState
 }
 
+/** What a ⓘ asks the page to open: an editable figure's viewer is held by the page, not by the ⓘ (which a reload may unmount). */
+export interface OpenViewer {
+  source: AmountSource
+  /** The amount as shown ("$172,227", "—"). */
+  label: string
+  /** The ⓘ that was clicked; focus returns to it on close while it still exists. */
+  opener: HTMLElement | null
+  renderCopy?: (text: string) => ReactNode
+  renderLink?: () => ReactNode
+}
+
 export interface SourceEditor {
+  /** Opens the one viewer the page holds; it closes only when staff close it. */
+  open(request: OpenViewer): void
   state(edit: SourceEdit): FigureEditState | null
   /** The comparison row a printed line is. */
   rowKeyOf(source: CellSource): string | null
