@@ -312,11 +312,11 @@ export function headlineExplanations(
 
 /** The director loan input's source: the Debit lines, less the Credit lines on the net basis (sbr/directorLoan.ts). */
 // No link inside this ⓘ (27 Nov 2026: its "Open PDF" / "Confirm key figures" link confused Gabby); it only says where the figure is printed.
-function directorLoanSource(loan: DirectorLoanInput | undefined, amount: number): AmountSource {
+function directorLoanSource(loan: DirectorLoanInput | undefined): AmountSource {
   if (!loan) return { from: ['Director loan receivable amount', 'The loan lines confirmed on the latest balance sheet.'] }
   const source: AmountSource = {
     ...printedLinesSource(
-      `Director loan receivable amount (${loan.basis === 'net' ? 'Debit less Credit' : 'owed to the company'})`,
+      `Director loan receivable amount (${loan.basis === 'net' ? 'Debit less Credit, per person' : 'owed to the company'})`,
       `${loan.source ?? 'Latest balance sheet'}`,
       loan.receivableLines,
       loan.receivable,
@@ -326,9 +326,8 @@ function directorLoanSource(loan: DirectorLoanInput | undefined, amount: number)
   if (loan.note && loan.receivableLines.length === 0) {
     return { from: ['Director loan receivable amount (owed to the company)', loan.note] }
   }
-  return loan.basis === 'net'
-    ? { ...source, calculation: `Debit ${formatAudCents(loan.receivable)} less credit ${formatAudCents(loan.payable)} = ${formatAudCents(amount)}${loan.net < 0 ? ' (credit is more than debit, so $0)' : ''}` }
-    : source
+  // Net per person (the user, 30 Nov 2026): who owes what, and the Credits never offset against anyone else.
+  return loan.basis === 'net' && loan.info ? { ...source, calculation: loan.info } : source
 }
 
 /** Where the three lodgement inputs come from: the lodgement analysis of the ATO account file, with a link to it. */
@@ -1134,7 +1133,7 @@ function InputPanel(props: InputPanelProps) {
                 <>
                   <SourcedAmount
                     value={auto.directorLoanReceivableAmount}
-                    source={directorLoanSource(auto.directorLoan, auto.directorLoanReceivableAmount)}
+                    source={directorLoanSource(auto.directorLoan)}
                   />
                   {auto.directorLoan?.basis === 'net' ? ' (net)' : ''}
                 </>
@@ -2761,7 +2760,7 @@ function FeatureBreakdownPanel({ prediction }: { prediction: FullPrediction }) {
                 <td className="py-2 pr-4 text-foreground/80">{factorLabel(entry.feature, entry.label, prediction.directorLoanAsOf)}</td>
                 <td className="py-2 pr-4 text-foreground/70">
                   {entry.feature === 'directorLoanReceivableAmount' && typeof entry.inputValue === 'number' ? (
-                    <SourcedAmount value={entry.inputValue} source={directorLoanSource(prediction.directorLoan, entry.inputValue)} />
+                    <SourcedAmount value={entry.inputValue} source={directorLoanSource(prediction.directorLoan)} />
                   ) : (
                     formatFeatureValue(entry.feature, entry.inputValue)
                   )}

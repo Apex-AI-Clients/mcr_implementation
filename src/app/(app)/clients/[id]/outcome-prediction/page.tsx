@@ -82,7 +82,7 @@ export default async function OutcomePredictionPage({ params }: Props) {
   // reads them and works nothing out itself. The same result the predict route reads.
   const keyFigures = (await keyFiguresFor(supabase, id, await loadKeyFigureInputs(supabase, id, { loaded: printed }))).result
   const financials = keyFigures.detail.financials
-  // The loan account figures the predict route uses (sbr/directorLoan.ts): Debit less Credit (net), never below $0.
+  // The loan account figures the predict route uses (sbr/directorLoan.ts): Debit less Credit per person (net), never below $0.
   const loanInput = keyFigures.detail.directorLoan
   const bsColumn = financials.balanceSheet?.column ?? null
 

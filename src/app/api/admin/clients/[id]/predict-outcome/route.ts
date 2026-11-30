@@ -29,7 +29,7 @@
  * plus the other creditor rows staff entered.
  *
  * "Director loan receivable amount" is the confirmed loan lines owed TO the
- * company, Debit less Credit (one setting: sbr/directorLoan.ts). A loan or ATO
+ * company, Debit less Credit per person (one setting: sbr/directorLoan.ts). A loan or ATO
  * line the statements print but nobody mapped is never a silent $0: 422
  * INPUT_NOT_IDENTIFIED, with where to choose the line. "Director loan at
  * appointment" is always worked out from that amount (> 0 is Yes): a value
@@ -144,7 +144,7 @@ function autoDetectDirectorLoanAtAppointment(financials: PredictionFinancials, l
   if (loan.amount > 0) {
     return {
       detected: true,
-      reasoning: `Loan owed to the company of $${Math.round(loan.amount).toLocaleString('en-AU')}${loan.basis === 'net' ? ' (Debit less Credit)' : ''} on the ${loan.source}: ${loan.receivableLines.map((l) => `“${l.label}”`).join(' + ')}.`,
+      reasoning: `Loan owed to the company of $${Math.round(loan.amount).toLocaleString('en-AU')}${loan.basis === 'net' ? ' (Debit less Credit, per person)' : ''} on the ${loan.source}: ${loan.receivableLines.map((l) => `“${l.label}”`).join(' + ')}.`,
     }
   }
   return { detected: false, reasoning: `No loan owed to the company on the ${loan.source}${loan.basis === 'net' && loan.receivable > 0 ? ' once the Credit is taken off the Debit' : ''}.` }
@@ -311,7 +311,7 @@ export async function POST(req: NextRequest, { params }: Params) {
     // Measured to today (Sydney), as Gabby's historical cases were recorded (restored 25 Nov 2026).
     const daysSinceLastPayment = daysSinceLastPaymentOnAccount(icaRows, sydneyToday())
 
-    // The loan account owed to the company (Debit less Credit, net; directorLoan.ts).
+    // The loan account owed to the company (Debit less Credit, net per person; directorLoan.ts).
     const directorLoanReceivableAmount = loan.amount
     const directorLoanAsOf = loan.asOf
 

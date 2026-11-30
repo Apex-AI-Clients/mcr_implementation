@@ -194,7 +194,7 @@ describe('every amount has a source', () => {
           directorLoanDetected: true,
           directorLoanReasoning: null,
           directorLoanAsOf: '2026-06-30',
-          directorLoan: { notIdentified: null, amount: 50_000, basis: 'gross', receivable: 50_000, payable: 0, net: 50_000, receivableLines: [line], payableLines: [], source: 'FY2026 balance sheet', asOf: '2026-06-30', info: null },
+          directorLoan: { notIdentified: null, amount: 50_000, basis: 'gross', receivable: 50_000, payable: 0, net: 50_000, persons: [], receivableLines: [line], payableLines: [], source: 'FY2026 balance sheet', asOf: '2026-06-30', info: null },
           mappingUrl: '/clients/c1/financials-comparison/mapping',
           creditorAmount: 250_000,
           creditorSource: 'ATO account statement, 1 Oct 2026',

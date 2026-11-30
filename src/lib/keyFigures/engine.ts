@@ -7,7 +7,7 @@ import { AUTO_BY } from '@/lib/printed/autoMapping'
 import { directorLoanInput, type DirectorLoanInput } from '@/lib/sbr/directorLoan'
 import { comparisonProof } from '@/lib/printed/proof'
 import { overdrawnBankNote, NEGATIVE_LIABILITY_NOTE } from '@/lib/printed/headline'
-import { type LoanSide } from './rulebook'
+import { loanLinePerson, ownersOnRecord, type LoanSide, type SidedLoanLine } from './rulebook'
 
 /**
  * THE key-figures engine (the user's root-cause plan, 28 Nov 2026; Stage 1): one result for every
@@ -21,7 +21,7 @@ import { type LoanSide } from './rulebook'
  */
 
 /** Bumped whenever the engine's output can change for the same inputs (the release diff shows each change). */
-export const ENGINE_VERSION = 'key-figures-2026-11-30.2'
+export const ENGINE_VERSION = 'key-figures-2026-11-30.3'
 
 export type FigureStatus = 'chosen' | 'possible' | 'not_printed' | 'being_prepared' | 'none'
 
@@ -222,7 +222,11 @@ export function resolveKeyFigures({ comparison, mapping, possible, names, dismis
 
   // The prediction's inputs: the latest balance sheet's figures, from the same reading as the periods above.
   const f = predictionFinancials(comparison, mapping, names, dismissed)
-  const loan = directorLoanInput(f)
+  // Whose account each loan line is, for the director loan net per person (rulebook rule 5, the user, 30 Nov 2026).
+  const balanceSheetLabels = comparison.tables.filter((t) => t.kind === 'balance_sheet').flatMap((t) => t.rows.map((r) => r.label))
+  const people = { directors: names.directors ?? [], parties: names.parties ?? [], owners: ownersOnRecord(names.directors ?? [], balanceSheetLabels) }
+  const personOf = (l: SidedLoanLine) => loanLinePerson(l, people)
+  const loan = directorLoanInput(f, undefined, personOf)
   const from = f.balanceSheet?.label ?? null
   const input = (figure: { amount: number; lines: MappedLine[] } | null, message: string | null = null, offered: PossibleLoanLine[] = []): PredictionInput => ({
     value: figure ? figure.amount : null,
@@ -250,6 +254,6 @@ export function resolveKeyFigures({ comparison, mapping, possible, names, dismis
       bankOverdraft: input(f.bankOverdraft),
       tradeSuppliers: input(f.tradeSuppliers),
     },
-    detail: { financials: f, directorLoan: loan, loanYears: loanHistory(comparison, mapping) },
+    detail: { financials: f, directorLoan: loan, loanYears: loanHistory(comparison, mapping, personOf) },
   }
 }

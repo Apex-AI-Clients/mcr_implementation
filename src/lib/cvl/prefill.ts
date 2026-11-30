@@ -9,6 +9,7 @@ import { isDateKind, UNSURE } from '@/lib/forms/unsure'
 import type { BalanceSheetFigure, CvlContext } from './context'
 import { PLACEMENTS, missingSettings, type PlacementKey, type PlacementTarget } from './settings'
 import { TOTALS_HELD_BACK } from '@/lib/ica/status'
+import { perPersonText } from '@/lib/sbr/directorLoan'
 
 /**
  * What each CVL entry screen starts with, and where every value comes from
@@ -250,11 +251,25 @@ export function creditorRows(ctx: CvlContext): PrefillTableRow[] {
     ['cash_loans', {}],
     ['loan_payable', { related: true }],
   ]
+  // A related creditor who also owes the company: net per person (rulebook rule 5, the user, 30 Nov 2026). Owed
+  // more than they owe: one row for the difference; owe at least as much: no row (it is in the director loan asset).
+  const perPerson = new Map<string, { amount: number; rule: string } | null>()
+  for (const p of ctx.directorLoan?.persons ?? []) {
+    if (p.debit <= 0 || p.credit <= 0) continue
+    p.creditLines.forEach((label, i) =>
+      perPerson.set(
+        label,
+        i === 0 && p.net < 0 ? { amount: round(-p.net), rule: `Net per person: ${p.name ?? `“${label}”`} is owed ${aud(p.credit)} less the ${aud(p.debit)} they owe the company = ${aud(-p.net)}.` } : null,
+      ),
+    )
+  }
   for (const [meaning, { related }] of lineMeanings) {
     const f = ctx.balanceSheet[meaning]
     if (!f) continue
     for (const line of f.lines) {
-      const amount = round(Math.abs(line.value))
+      const net = meaning === 'loan_payable' ? perPerson.get(line.label.trim()) : undefined
+      if (net === null) continue
+      const amount = net ? net.amount : round(Math.abs(line.value))
       if (amount === 0) continue
       const secured = meaning === 'cash_loans' && FINANCE.test(line.label)
       rows.push({
@@ -266,7 +281,7 @@ export function creditorRows(ctx: CvlContext): PrefillTableRow[] {
         },
         source: {
           from: [`${f.statement}, line confirmed by staff:`, printedLineText(line.label, line.printed, line.source)],
-          rule: secured ? 'Finance lines are usually secured: check the security and the PPSR.' : null,
+          rule: secured ? 'Finance lines are usually secured: check the security and the PPSR.' : (net?.rule ?? null),
           link: line.source ? { kind: 'pdf', documentId: line.source.documentId, page: line.source.page } : null,
         },
       })
@@ -299,7 +314,13 @@ function candidates509(ctx: CvlContext): Candidate[] {
     })
   }
   const loan = ctx.balanceSheet.loan_receivable
-  if (loan) add('director_loan', loan.amount, balanceSheetSource('Director loan: owed to the company.', loan, ctx.clientId))
+  if (loan) {
+    // Net per person, as the SBR prediction (rulebook rule 5, the user, 30 Nov 2026): a director's own Credit offsets
+    // their Debit; another party's never does (that party is a related creditor on its own).
+    const owed = ctx.directorLoan ?? null
+    const source = balanceSheetSource('Director loan: owed to the company.', loan, ctx.clientId)
+    add('director_loan', owed ? owed.amount : loan.amount, owed && owed.amount !== loan.amount ? { ...source, calculation: perPersonText(owed.persons, owed.amount) } : source)
+  }
 
   const finance = ctx.balanceSheet.cash_loans
   const financed = finance?.lines.filter((l) => FINANCE.test(l.label)) ?? []

@@ -110,6 +110,25 @@ describe('Form 509', () => {
     for (const key of ['h_val', 's2_val', 'r3', 'r6', 'r7_claims']) expect(p.fields[key]).toBeUndefined()
   })
 
+  it('the director loan is net per person, as the SBR prediction: their own Credit offsets their Debit and is not a creditor too (30 Nov 2026)', () => {
+    const casey = { name: 'Casey Example', debit: 4000, credit: 2500, net: 1500, debitLines: ['Loan - Director'], creditLines: ['Owner Funds Introduced'] }
+    const p = prefillForm('509', 'company', context({ directorLoan: { amount: 1500, persons: [casey] } }))
+    const c = Object.fromEntries(p.candidates.map((x) => [x.key, x]))
+    expect(c.director_loan).toMatchObject({ amount: 1500 })
+    expect(c.director_loan.source.calculation).toBe('Per person (each person’s Debit less their own Credit): Casey Example $4,000.00 less $2,500.00 = $1,500.00.')
+    // The owner funds 2,500 are inside the director loan now, never also a creditor.
+    expect(c.unsecured_creditors).toMatchObject({ amount: 187620.55 })
+
+    // Owed more than they owe: no director loan asset; a related creditor for the difference only.
+    const owed = { ...casey, credit: 6000, net: -2000 }
+    const ctx = context({ directorLoan: { amount: 0, persons: [owed] } })
+    ctx.balanceSheet.loan_payable = { ...ctx.balanceSheet.loan_payable!, amount: 6000, lines: [{ ...ctx.balanceSheet.loan_payable!.lines[0], value: 6000, printed: 6000 }] }
+    const rows = creditorRows(ctx).filter((r) => r.row.related)
+    expect(rows.map((r) => [r.row.name, r.row.amount])).toEqual([['Owner Funds Introduced', 2000]])
+    expect(rows[0].source.rule).toBe('Net per person: Casey Example is owed $6,000.00 less the $4,000.00 they owe the company = $2,000.00.')
+    expect(Object.fromEntries(prefillForm('509', 'company', ctx).candidates.map((x) => [x.key, x])).director_loan).toBeUndefined()
+  })
+
   it('puts no amount in a box even when a placement setting is set: amounts are typed', () => {
     const settings = readCvlSettings([{ key: 'f509_place.super_payable', value: 'r3', confirmed: false, updated_by: 'Casey', updated_at: '2026-10-29T00:00:00Z' }])
     const p = prefillForm('509', 'company', context({ settings }))

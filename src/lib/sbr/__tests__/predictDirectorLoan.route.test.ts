@@ -36,11 +36,14 @@ vi.mock('@/lib/printed/mapping', () => ({
 vi.mock('@/lib/keyFigures/store', async () => {
   const { predictionFinancials } = await import('@/lib/printed/mapping')
   const { directorLoanInput } = await import('@/lib/sbr/directorLoan')
+  const { loanLinePerson } = await import('@/lib/keyFigures/rulebook')
+  // One director (and owner) on record: "Loan - Director" and "Owner Funds Introduced" are both theirs (net per person).
+  const personOf = (l: { label: string }) => loanLinePerson(l, { directors: ['Pat Example'], owners: ['Pat Example'] })
   return {
     loadKeyFigureInputs: vi.fn(async () => ({})),
     keyFiguresFor: vi.fn(async () => {
       const f = (predictionFinancials as unknown as () => Parameters<typeof directorLoanInput>[0])()
-      return { result: { detail: { financials: f, directorLoan: directorLoanInput(f), loanYears: [] } } }
+      return { result: { detail: { financials: f, directorLoan: directorLoanInput(f, 'net', personOf), loanYears: [] } } }
     }),
   }
 })
@@ -122,13 +125,13 @@ describe('POST predict-outcome — the director loan input', () => {
     FINANCIALS.notIdentified = {}
   })
 
-  it('uses the Debit less the Credit (net), and returns both beside it', async () => {
+  it('uses the Debit less the same person’s Credit (net per person), and returns both beside it', async () => {
     const res = await PREDICT(post({ ...BASE, directorLoanAtAppointment: true }), PARAMS)
     expect(res.status).toBe(200)
     const body = await res.json()
     expect(vi.mocked(predictSbrOutcome).mock.calls[0][0]).toMatchObject({ directorLoanReceivableAmount: 80_000, directorLoanAtAppointment: true })
     expect(body.directorLoan).toMatchObject({ basis: 'net', amount: 80_000, receivable: 120_000, payable: 40_000, net: 80_000 })
-    expect(body.directorLoan.info).toBe('Debit $120,000.00 less credit $40,000.00 = $80,000.00')
+    expect(body.directorLoan.info).toBe('Per person (each person’s Debit less their own Credit): Pat Example $120,000.00 less $40,000.00 = $80,000.00.')
     expect(body).not.toHaveProperty('directorLoanOverride')
     expect((upsert.mock.calls[0][0] as { input_overrides: unknown }).input_overrides).toBeNull()
   })
