@@ -11,9 +11,10 @@ import type { MappingEntry } from '@/lib/printed/mapping'
 import type { MappingSelection } from '@/lib/printed/mappingStore'
 import type { PossibleLine } from '@/lib/printed/autoMapping'
 import type { HeadlineRow } from '@/lib/printed/headline'
-import { comparisonDocuments, printedCandidates, rowKeyOfSource, type SourceEdit } from '@/lib/sources'
+import { comparisonDocuments, printedCandidates, rowKeyOfSource, type AmountSource, type SourceEdit } from '@/lib/sources'
 import { figureSourceFrom, headlineLabel, lineKeysOf, valueAt } from '@/lib/keyFigures/figureSource'
 import type { ChangedFigures, FigureChoice } from '@/lib/keyFigures/store'
+import type { DirectorLoanInput } from '@/lib/sbr/directorLoan'
 
 /**
  * Lets the source viewers on the headline figures fix a key figure: remove a printed line, add one
@@ -38,6 +39,12 @@ interface Props {
   possible: Partial<Record<Meaning, PossibleLine[]>>
   /** "Confirm key figures", for a figure with no line. */
   confirmUrl: string
+  /**
+   * The SBR prediction's director loan is NET (Debit less Credit): its viewer lists the lines of BOTH loan sides
+   * (each with a "−") and, after a change, shows what this builds from the director loan the server answers with,
+   * instead of the Debit figure alone. Without it (the financials page) the two sides stay separate figures.
+   */
+  netLoan?: (loan: DirectorLoanInput) => { source: AmountSource; amount: string }
   children: ReactNode
 }
 
@@ -50,7 +57,7 @@ interface Answered {
 const NOTHING: Answered = { figures: {}, choices: {}, possible: {} }
 const answer = (m: Meaning, a: NonNullable<MappingSelection[Meaning]>): MappingSelection => ({ [m]: a }) as MappingSelection
 
-export function FigureEditProvider({ clientId, comparison, rows, mapping, possible, confirmUrl, children }: Props) {
+export function FigureEditProvider({ clientId, comparison, rows, mapping, possible, confirmUrl, netLoan, children }: Props) {
   const router = useRouter()
   // The server's latest answer; dropped once the page reloads with the same facts.
   const [answered, setAnswered] = useState<Answered>(NOTHING)
@@ -93,19 +100,25 @@ export function FigureEditProvider({ clientId, comparison, rows, mapping, possib
       return { rowKeys: entries.filter((e) => !e.nonePrinted && e.rowKey).map((e) => e.rowKey), notPrinted: entries.some((e) => e.nonePrinted), auto: entries.length > 0 && entries.every((e) => !!e.autoRule) }
     }
 
-    /** The row keys of the printed lines a figure is made of, in every year it is printed. */
-    const linesOf = (m: Meaning, now: Answered): string[] => {
-      const answeredFigure = now.figures[m]
-      const row = rows.find((r) => r.meaning === m)
-      const cells = answeredFigure ? Object.values(answeredFigure.cells) : (row?.cells ?? []).flatMap((c) => (c.kind === 'value' ? [{ lines: c.lines }] : []))
-      const found = new Set(lineKeysOf(comparison, cells))
+    /**
+     * The row keys of the printed lines a figure is made of, in every year it is printed. `net`: a net loan
+     * figure is made of the lines of both loan sides.
+     */
+    const linesOf = (m: Meaning, now: Answered, net = false): string[] => {
+      const found = new Set<string>()
+      for (const side of net && isLoan(m) ? LOAN_SIDES : [m]) {
+        const answeredFigure = now.figures[side]
+        const row = rows.find((r) => r.meaning === side)
+        const cells = answeredFigure ? Object.values(answeredFigure.cells) : (row?.cells ?? []).flatMap((c) => (c.kind === 'value' ? [{ lines: c.lines }] : []))
+        for (const k of lineKeysOf(comparison, cells)) found.add(k)
+      }
       // The chosen lines count even when a year does not print them (not for the loan sides: which side they land on depends on the year).
       if (!isLoan(m)) for (const k of choiceOf(m, now).rowKeys) found.add(k)
       return [...found]
     }
 
     const stateFor = (m: Meaning, now: Answered): FigureEditState => {
-      const lines = linesOf(m, now)
+      const lines = linesOf(m, now, !!netLoan)
       return {
         figure: headlineLabel(m),
         multiple: MEANING[m].multiple,
@@ -127,9 +140,11 @@ export function FigureEditProvider({ clientId, comparison, rows, mapping, possib
       router.refresh()
       const figure = body.figures?.[edit.meaning]
       const index = comparison.columns.findIndex((c) => c.key === edit.column)
-      if (!figure || !body.choices || index < 0) return fail('Saved. The new figure could not be worked out yet: reload the page to see it.')
+      const net = netLoan && isLoan(edit.meaning)
+      if (!figure || !body.choices || index < 0 || (net && !body.directorLoan)) return fail('Saved. The new figure could not be worked out yet: reload the page to see it.')
       const now: Answered = { figures: { ...answered.figures, ...body.figures }, choices: { ...answered.choices, ...body.choices }, possible: { ...answered.possible, ...body.possible } }
       setAnswered(now)
+      if (net && body.directorLoan) return { ...netLoan(body.directorLoan), state: stateFor(edit.meaning, now) }
       const value = valueAt(figure, edit.column)
       return { source: figureSourceFrom(figure, comparison, index, confirmUrl), amount: value === null ? '—' : formatPrinted(value), state: stateFor(edit.meaning, now) }
     }
@@ -170,7 +185,7 @@ export function FigureEditProvider({ clientId, comparison, rows, mapping, possib
 
       dismiss: (edit, rowKey) => send(edit, `/api/admin/clients/${clientId}/line-dismissals`, { method: 'POST', body: JSON.stringify({ meaning: edit.meaning, rowKey }) }),
     }
-  }, [answered, clientId, comparison, confirmUrl, mapping, possible, rows, router, openViewer])
+  }, [answered, clientId, comparison, confirmUrl, mapping, netLoan, possible, rows, router, openViewer])
 
   return (
     <SourceEditorContext.Provider value={editor}>

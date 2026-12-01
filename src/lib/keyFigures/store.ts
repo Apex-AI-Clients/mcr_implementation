@@ -9,6 +9,7 @@ import { ENGINE_VERSION, resolveKeyFigures, type KeyFigure, type KeyFigures } fr
 import type { Meaning } from '@/lib/printed/meanings'
 import type { PossibleLine } from '@/lib/printed/autoMapping'
 import { possibleFrom } from './views'
+import type { DirectorLoanInput } from '@/lib/sbr/directorLoan'
 import { checkInvariants, holdFailures, type InvariantReport } from './invariants'
 import { raiseDeveloperAlert } from '@/lib/alerts/developerAlert'
 import { compareAgain, compareWithEngine, holdDisagreements, notRun, type AiCheckReport } from './aiCheck'
@@ -311,6 +312,8 @@ export interface ChangedFigures {
   choices: Partial<Record<Meaning, FigureChoice>>
   /** The possible lines now (the key figure's and the prediction's, once each), for the figures touched. */
   possible: Partial<Record<Meaning, PossibleLine[]>>
+  /** With a loan side touched: the prediction's director loan (Debit less Credit, with its lines) as it is now, so the prediction page shows the new net figure at once. */
+  directorLoan?: DirectorLoanInput
 }
 
 const LOAN_SIDES: Meaning[] = ['loan_receivable', 'loan_payable']
@@ -329,7 +332,7 @@ export function changedFigures(inputs: KeyFigureInputs, result: KeyFigures, mean
   const offered = possibleFrom(result)
   const possible: ChangedFigures['possible'] = {}
   for (const m of touched) possible[m] = offered[m] ?? []
-  return { periods: result.periods, figures, choices, possible }
+  return { periods: result.periods, figures, choices, possible, ...(touched.some((m) => LOAN_SIDES.includes(m)) ? { directorLoan: result.detail.directorLoan } : {}) }
 }
 
 /**
