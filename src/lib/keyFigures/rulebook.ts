@@ -277,8 +277,14 @@ export function loanLinePerson(
   return null
 }
 
-/** An account line with the name printed last: "Drawings - Keith", "Loan - Keith Example". */
-const NAME_LAST = /^(drawings?|loans?(?: account)?|funds introduced|capital introduced|current account)\s+[-–]\s+(.+)$/i
+/**
+ * An account line with the name printed last: "Drawings - Keith", "Loan - Keith Example", "Share of Profit - Jo
+ * Example". The same kinds as a person's own account lines (PERSON_ACCOUNT), so a beneficiary's share of profit offsets
+ * their own drawings (1 Dec 2026: a trust's "Share of Profit - <name>" was nobody's, so it never offset that person's
+ * "Drawings - <name>").
+ */
+const NAME_LAST =
+  /^(drawings?|loans?(?: account)?|funds introduced|capital introduced|current account|share of (?:profits?|loss(?:es)?|profit\s*\/\s*loss)|distributions?(?: payable)?|beneficiary account)\s+[-–]\s+(.+)$/i
 
 const round2 = (n: number) => Math.round(n * 100) / 100
 

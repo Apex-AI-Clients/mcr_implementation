@@ -156,6 +156,14 @@ describe('changedFigures: what a save route answers with', () => {
     expect(Object.keys(other.figures)).toEqual(['net_profit'])
   })
 
+  it('a loan line also answers with the director loan of the prediction (net, with its lines), so its page shows the new figure at once; another figure does not', async () => {
+    const i = inputs()
+    const { result } = await keyFiguresFor(fakeDb().db, 'c1', i)
+    expect(changedFigures(i, result, ['loan_payable']).directorLoan).toEqual(result.detail.directorLoan)
+    expect(changedFigures(i, result, ['loan_receivable']).directorLoan?.basis).toBe('net')
+    expect(changedFigures(i, result, ['net_profit'])).not.toHaveProperty('directorLoan')
+  })
+
   it('the figures after a choice are stored before anything else runs: a changed choice is a new current result, with no AI check', async () => {
     const { db, rows } = fakeDb()
     await keyFiguresFor(db, 'c1', inputs())

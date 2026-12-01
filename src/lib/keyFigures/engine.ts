@@ -21,7 +21,7 @@ import { loanLinePerson, ownersOnRecord, type LoanSide, type SidedLoanLine } fro
  */
 
 /** Bumped whenever the engine's output can change for the same inputs (the release diff shows each change). */
-export const ENGINE_VERSION = 'key-figures-2026-11-30.3'
+export const ENGINE_VERSION = 'key-figures-2026-12-01.1'
 
 export type FigureStatus = 'chosen' | 'possible' | 'not_printed' | 'being_prepared' | 'none'
 

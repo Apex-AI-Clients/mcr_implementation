@@ -110,6 +110,25 @@ describe('rule 5: the director loan, net per person (30 Nov 2026)', () => {
     expect(nobody({ label: 'Drawings - Keith' })).toBe('Keith')
     expect(nobody({ label: 'Loan - 2025' })).toBeNull()
     expect(netPerPerson([{ label: 'Drawings - Keith', value: 141_101.72 }, { label: 'Drawings - Ben', value: 167_613.84 }], [{ label: 'Loan', value: 1_500 }, { label: 'Loan - Keith', value: 1_101.72 }], nobody).amount).toBe(307_613.84)
+    // A share of profit with the name printed last is that person's Credit (1 Dec 2026).
+    expect(nobody({ label: 'Share of Profit - Jo Example' })).toBe('Jo Example')
+    const pat = (l: { label: string }) => loanLinePerson(l, { directors: ['Pat Example'] })
+    expect(
+      netPerPerson(
+        [
+          { label: 'Drawings - Pat Example', value: 300_000 },
+          { label: 'Drawings - Jo Example', value: 30_000 },
+          { label: 'Loan - Kim Example', value: 1_000 },
+          { label: 'Loan to Pat & Jo Example', value: 70_000 },
+          { label: 'Loan to Pat Example', value: 500 },
+        ],
+        [
+          { label: 'Share of Profit - Pat Example', value: 75_000 },
+          { label: 'Share of Profit - Jo Example', value: 30_000 },
+        ],
+        pat,
+      ).amount,
+    ).toBe(296_500)
     // Two people: each nets only against themselves; a person owed more than they owe counts $0.
     const r = netPerPerson(
       [{ label: 'Loan - Pat Example', value: 10_000 }, { label: 'Loan - Sam Other', value: 30_000 }],

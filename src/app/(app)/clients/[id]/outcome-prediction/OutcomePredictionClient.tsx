@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import {
@@ -43,8 +43,16 @@ import {
 } from '@/lib/sbr/fees'
 import type { ComparableCase, SbrPrediction, SbrPredictionInput } from '@/lib/sbr/types'
 import type { DirectorLoanInput, DirectorLoanYear } from '@/lib/sbr/directorLoan'
+import { directorLoanSource } from '@/lib/sbr/directorLoanSource'
+import { FigureEditProvider } from '@/components/admin/financials/FigureEditProvider'
+import { figureBlankSource } from '@/lib/keyFigures/figureSource'
+import type { PrintedComparison } from '@/lib/printed/compare'
+import type { HeadlineRow } from '@/lib/printed/headline'
+import type { MappingEntry } from '@/lib/printed/mapping'
+import type { Meaning } from '@/lib/printed/meanings'
+import type { PossibleLine } from '@/lib/printed/autoMapping'
 import { SourceButton, SourcedAmount } from '@/components/ui/SourcedAmount'
-import { calculated, enteredByStaff, printedLinesSource, type AmountSource } from '@/lib/sources'
+import { calculated, enteredByStaff, type AmountSource, type SourceLink } from '@/lib/sources'
 import { LATE_LODGEMENT_RULE, LATE_LODGEMENT_SCOPE } from '@/lib/analysis/config'
 import { dateField } from '@/lib/dates'
 import { VerifiedBadge } from '@/components/admin/ica/IcaParts'
@@ -94,6 +102,11 @@ interface InitialAuto {
   directorLoan?: DirectorLoanInput
   /** "Confirm key figures": where a line is chosen. */
   mappingUrl?: string
+  /**
+   * What the director loan's source viewer needs to fix the figure (printed lines, both loan sides, possible lines,
+   * the PDFs); without it the viewer shows the PDF and the lines but cannot change them.
+   */
+  directorLoanEditing?: DirectorLoanEditing
   /** The balance sheet prints an ATO line nobody mapped, and the ATO debt would come from it. */
   atoDebtNotIdentified?: string | null
   /** Why the DPN answer differs from the last prediction, when it does (shown beside the DPN tick). */
@@ -118,6 +131,19 @@ interface InitialAuto {
    * setting is off.
    */
   atoAccountRows?: CreditorRow[]
+}
+
+/** The facts behind the director loan's source viewer (components/admin/financials/FigureEditProvider.tsx), as the financials page gives them for its figures. */
+interface DirectorLoanEditing {
+  /** The comparison column of the balance sheet the prediction uses (the latest). */
+  column: string
+  comparison: PrintedComparison
+  /** The two loan sides' headline rows (their printed lines in every year). */
+  rows: HeadlineRow[]
+  /** The loan lines' choices as they stand. */
+  mapping: MappingEntry[]
+  /** The possible loan lines (not the ones staff turned down). */
+  possible: Partial<Record<Meaning, PossibleLine[]>>
 }
 
 interface CachedSummary {
@@ -310,24 +336,45 @@ export function headlineExplanations(
   return { offer, discount, cents }
 }
 
-/** The director loan input's source: the Debit lines, less the Credit lines on the net basis (sbr/directorLoan.ts). */
-// No link inside this ⓘ (27 Nov 2026: its "Open PDF" / "Confirm key figures" link confused Gabby); it only says where the figure is printed.
-function directorLoanSource(loan: DirectorLoanInput | undefined): AmountSource {
-  if (!loan) return { from: ['Director loan receivable amount', 'The loan lines confirmed on the latest balance sheet.'] }
-  const source: AmountSource = {
-    ...printedLinesSource(
-      `Director loan receivable amount (${loan.basis === 'net' ? 'Debit less Credit, per person' : 'owed to the company'})`,
-      `${loan.source ?? 'Latest balance sheet'}`,
-      loan.receivableLines,
-      loan.receivable,
-    ),
-    link: null,
-  }
-  if (loan.note && loan.receivableLines.length === 0) {
-    return { from: ['Director loan receivable amount (owed to the company)', loan.note] }
-  }
-  // Net per person (the user, 30 Nov 2026): who owes what, and the Credits never offset against anyone else.
-  return loan.basis === 'net' && loan.info ? { ...source, calculation: loan.info } : source
+/** The statement's PDF for a director loan with no printed line to open its viewer on (so a line can be added from the PDF). */
+function loanPdf(editing: DirectorLoanEditing, confirmUrl: string): SourceLink | null {
+  const index = editing.comparison.columns.findIndex((c) => c.key === editing.column)
+  const link = index < 0 ? null : figureBlankSource('loan_receivable', editing.comparison, index, confirmUrl).link
+  return link?.kind === 'pdf' ? link : null
+}
+
+/**
+ * The director loan input's ⓘ: the wide viewer, the printed lines on the left and the PDF on the right (the same viewer as the
+ * financials page's figures). Editable unless the prediction is finalised, which freezes it: then the PDF and the lines only.
+ */
+function loanInputSource(auto: InitialAuto, locked: boolean): AmountSource {
+  const editing = auto.directorLoanEditing
+  return directorLoanSource(auto.directorLoan, auto.directorLoanReceivableAmount, {
+    ...(editing && !locked ? { edit: { meaning: 'loan_receivable' as const, column: editing.column } } : {}),
+    pdf: editing ? loanPdf(editing, auto.mappingUrl ?? '') : null,
+  })
+}
+
+/**
+ * Holds the one source viewer of the director loan, so a change (a line removed or added, "Use it", "Not a loan account")
+ * saves, the figure in the viewer and on the page update, and the viewer stays open. The loan is NET here: the viewer lists the
+ * Debit and the Credit lines, and shows the recomputed net after each change.
+ */
+function LoanEditProvider({ clientId, editing, mappingUrl, children }: { clientId: string; editing: DirectorLoanEditing | undefined; mappingUrl: string; children: ReactNode }) {
+  const netLoan = useMemo(() => {
+    if (!editing) return undefined
+    const pdf = loanPdf(editing, mappingUrl)
+    return (loan: DirectorLoanInput) => ({
+      source: directorLoanSource(loan, loan.amount, { edit: { meaning: 'loan_receivable', column: editing.column }, pdf }),
+      amount: formatAud(loan.amount),
+    })
+  }, [editing, mappingUrl])
+  if (!editing || !netLoan) return <>{children}</>
+  return (
+    <FigureEditProvider clientId={clientId} comparison={editing.comparison} rows={editing.rows} mapping={editing.mapping} possible={editing.possible} confirmUrl={mappingUrl} netLoan={netLoan}>
+      {children}
+    </FigureEditProvider>
+  )
 }
 
 /** Where the three lodgement inputs come from: the lodgement analysis of the ATO account file, with a link to it. */
@@ -463,7 +510,13 @@ export function OutcomePredictionClient({
   const [finBusy, setFinBusy] = useState(false)
   const [finError, setFinError] = useState<string | null>(null)
 
-  const [autoLive] = useState<InitialAuto>(initialAuto)
+  // What the file says now: replaced when the page reloads with new facts (a line changed in the director loan's viewer).
+  const [autoLive, setAutoLive] = useState<InitialAuto>(initialAuto)
+  const [autoFrom, setAutoFrom] = useState<InitialAuto>(initialAuto)
+  if (autoFrom !== initialAuto) {
+    setAutoFrom(initialAuto)
+    setAutoLive(initialAuto)
+  }
   const [prediction, setPrediction] = useState<FullPrediction | null>(null)
   // The inputs the frozen prediction ran with, not what the file says now.
   const savedFeatures = ((prediction?.inputFeatures ?? initialPrediction?.inputFeatures) as Record<string, unknown> | undefined) ?? null
@@ -638,6 +691,7 @@ export function OutcomePredictionClient({
   }, [])
 
   return (
+    <LoanEditProvider clientId={clientId} editing={autoLive.directorLoanEditing} mappingUrl={autoLive.mappingUrl ?? ''}>
     <div id="print-root" className="space-y-6">
       <div className="space-y-3">
         <Link
@@ -911,6 +965,7 @@ export function OutcomePredictionClient({
         </>
       )}
     </div>
+    </LoanEditProvider>
   )
 }
 
@@ -1133,7 +1188,7 @@ function InputPanel(props: InputPanelProps) {
                 <>
                   <SourcedAmount
                     value={auto.directorLoanReceivableAmount}
-                    source={directorLoanSource(auto.directorLoan)}
+                    source={loanInputSource(auto, locked)}
                   />
                   {auto.directorLoan?.basis === 'net' ? ' (net)' : ''}
                 </>
@@ -2760,7 +2815,7 @@ function FeatureBreakdownPanel({ prediction }: { prediction: FullPrediction }) {
                 <td className="py-2 pr-4 text-foreground/80">{factorLabel(entry.feature, entry.label, prediction.directorLoanAsOf)}</td>
                 <td className="py-2 pr-4 text-foreground/70">
                   {entry.feature === 'directorLoanReceivableAmount' && typeof entry.inputValue === 'number' ? (
-                    <SourcedAmount value={entry.inputValue} source={directorLoanSource(prediction.directorLoan)} />
+                    <SourcedAmount value={entry.inputValue} source={directorLoanSource(prediction.directorLoan, entry.inputValue)} />
                   ) : (
                     formatFeatureValue(entry.feature, entry.inputValue)
                   )}

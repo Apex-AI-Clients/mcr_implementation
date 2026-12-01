@@ -4,7 +4,8 @@ import { OutcomePredictionClient } from './OutcomePredictionClient'
 import { loadReadiness } from '@/lib/sbr/loadReadiness'
 import { loadPrintedComparison } from '@/lib/printed/store'
 import { keyFiguresFor, loadKeyFigureInputs } from '@/lib/keyFigures/store'
-import { choiceChangedAt } from '@/lib/keyFigures/views'
+import { choiceChangedAt, headlineRowsFrom, possibleFrom } from '@/lib/keyFigures/views'
+import type { IcaHeadline } from '@/lib/printed/headline'
 import { directorLoanYears } from '@/lib/sbr/directorLoan'
 import { balanceSheetLabel } from '@/lib/printed/mapping'
 import { creditorDebt, daysSinceLastPayment, describeDecision, icaDateRange, lastPaymentDate, longDate, type IcaRow } from '@/lib/sbr/creditorDebt'
@@ -24,6 +25,9 @@ import { finaliseState, isPredictionFinalised } from '@/lib/sbr/finalise'
 
 
 export const dynamic = 'force-dynamic'
+
+/** No ATO balance row: the prediction page shows only the two loan sides' rows. */
+const NO_ICA: IcaHeadline = { status: 'none', cells: [] }
 
 interface Props {
   params: Promise<{ id: string }>
@@ -80,7 +84,8 @@ export default async function OutcomePredictionPage({ params }: Props) {
 
   // The key figures from the stored result (key_figure_snapshots, 0068; the key-figures engine): the page
   // reads them and works nothing out itself. The same result the predict route reads.
-  const keyFigures = (await keyFiguresFor(supabase, id, await loadKeyFigureInputs(supabase, id, { loaded: printed }))).result
+  const keyFigureInputs = await loadKeyFigureInputs(supabase, id, { loaded: printed })
+  const keyFigures = (await keyFiguresFor(supabase, id, keyFigureInputs)).result
   const financials = keyFigures.detail.financials
   // The loan account figures the predict route uses (sbr/directorLoan.ts): Debit less Credit per person (net), never below $0.
   const loanInput = keyFigures.detail.directorLoan
@@ -154,6 +159,16 @@ export default async function OutcomePredictionPage({ params }: Props) {
     notCountedLoans: [...(keyFigures.figures.loan_receivable?.notCounted ?? []), ...(keyFigures.figures.loan_payable?.notCounted ?? [])],
     // Gross, payable and net, the printed lines behind them, and why it is not identified (sbr/directorLoan.ts).
     directorLoan: loanInput,
+    // What the director loan's source viewer needs to fix the figure: the same facts the financials page gives its figures, the two loan sides only.
+    directorLoanEditing: bsColumn
+      ? {
+          column: bsColumn.key,
+          comparison: printed.comparison,
+          rows: headlineRowsFrom(keyFigures, keyFigureInputs.effective.mapping, NO_ICA).filter((r) => r.meaning === 'loan_receivable' || r.meaning === 'loan_payable'),
+          mapping: keyFigureInputs.effective.mapping.filter((e) => e.meaning === 'loan_receivable' || e.meaning === 'loan_payable'),
+          possible: { loan_receivable: possibleFrom(keyFigures).loan_receivable ?? [] },
+        }
+      : undefined,
     mappingUrl: `/clients/${id}/financials-comparison/mapping`,
     atoDebtNotIdentified: debt.source === 'ica' ? null : (financials.notIdentified.atoDebt?.message ?? null),
     // Where the page starts: fresh evidence over a stale saved value, with a note.

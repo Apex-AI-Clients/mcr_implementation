@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import type { ViewerPdf } from '@/lib/pdf/viewerPdf'
 import { CreditorsSummaryCard, OutcomePredictionClient, basedOnLine, exactFraction, headlineExplanations, offerPercentages } from '../OutcomePredictionClient'
 
 /**
@@ -8,6 +9,11 @@ import { CreditorsSummaryCard, OutcomePredictionClient, basedOnLine, exactFracti
  * data only. The predict call is answered with an error so nothing beyond the
  * inputs renders; what matters is when it is called, and with what.
  */
+
+vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: vi.fn(), push: vi.fn() }) }))
+// The source viewer's PDF: one empty page (the real pdf.js is not loaded in these tests).
+const emptyPdf: ViewerPdf = { numPages: 1, page: async (n) => ({ number: n, width: 600, height: 800, items: [], render: vi.fn(async () => {}) }), destroy: vi.fn() }
+vi.mock('@/lib/pdf/viewerPdf', () => ({ loadViewerPdf: async () => emptyPdf }))
 
 const AUTO = {
   cumulativeDaysLate: 450,
@@ -361,41 +367,37 @@ describe('where the lodgement inputs come from (27 Nov 2026)', () => {
 })
 
 describe('director loan ⓘ', () => {
-  it('says where the figure is printed, with no link inside it', async () => {
-    render(
-      <OutcomePredictionClient
-        clientId="c1"
-        clientName="Example Trading"
-        initialAuto={{
-          ...AUTO,
-          directorLoanReceivableAmount: 5_000,
-          mappingUrl: '/clients/c1/financials-comparison/mapping',
-          directorLoan: {
-            notIdentified: null,
-            amount: 5_000,
-            basis: 'gross',
-            receivable: 5_000,
-            payable: 0,
-            net: 5_000,
-            receivableLines: [
-              { rowKey: 'r1', label: 'Loan - Director', printed: 5_000, value: 5_000, rule: null, source: { documentId: 'd1', page: 2, filename: 'fs.pdf', header: '2026', text: 'Loan - Director 5,000.00' } },
-            ],
-            payableLines: [],
-            source: 'FY2026 balance sheet',
-            asOf: '2026-06-30',
-            info: null,
-          },
-        } as never}
-        initialPrediction={null}
-        readiness={READY}
-      />,
-    )
+  const loanAuto = {
+    ...AUTO,
+    directorLoanReceivableAmount: 5_000,
+    mappingUrl: '/clients/c1/financials-comparison/mapping',
+    directorLoan: {
+      notIdentified: null,
+      amount: 5_000,
+      basis: 'gross',
+      receivable: 5_000,
+      payable: 0,
+      net: 5_000,
+      receivableLines: [
+        { rowKey: 'r1', label: 'Loan - Director', printed: 5_000, value: 5_000, rule: null, source: { documentId: 'd1', page: 2, filename: 'fs.pdf', header: '2026', text: 'Loan - Director 5,000.00' } },
+      ],
+      payableLines: [],
+      source: 'FY2026 balance sheet',
+      asOf: '2026-06-30',
+      info: null,
+    },
+  }
+
+  it('opens the wide viewer with the PDF beside the printed lines (no longer details only)', async () => {
+    render(<OutcomePredictionClient clientId="c1" clientName="Example Trading" initialAuto={loanAuto as never} initialPrediction={null} readiness={READY} />)
     await userEvent.click(screen.getByRole('button', { name: 'Where $5,000 comes from' }))
     const panel = screen.getByRole('dialog', { name: 'Where $5,000 comes from' })
     expect(panel.textContent).toContain('Loan - Director')
-    expect(panel.querySelector('a')).toBeNull()
-    // The source viewer: Copy, and its Close icon button; no line to select (no PDF).
-    expect([...panel.querySelectorAll('button')].map((b) => b.textContent || b.getAttribute('aria-label'))).toEqual(['Copy this line', 'Close'])
+    // The PDF side: its download link, and the printed line selectable to find it in the PDF.
+    expect(within(panel).getByRole('link', { name: 'Download PDF' }).getAttribute('href')).toBe('/api/admin/documents/d1/download?redirect=1')
+    expect(within(panel).getByRole('button', { name: /Loan - Director/ }).getAttribute('aria-pressed')).toBe('true')
+    // Nothing to change without a page that can save: no "−" and no possible lines.
+    expect(within(panel).queryByRole('button', { name: /^Remove / })).toBeNull()
   })
 })
 
