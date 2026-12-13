@@ -96,7 +96,7 @@ export async function DELETE(_req: NextRequest, { params }: Params) {
 
     const { data: client, error: lookupError } = await supabase
       .from('clients')
-      .select('id, name, auth_user_id, archived_at, archived_by, archived_reason')
+      .select('id, name, auth_user_id, archived_at, archived_by, archived_reason, workflow')
       .eq('id', id)
       .maybeSingle()
 
@@ -112,16 +112,20 @@ export async function DELETE(_req: NextRequest, { params }: Params) {
         { status: 409 },
       )
     }
-    // Archived from SBR but still in CVL (migration 0047): removed from CVL first.
-    const { data: openCase, error: caseError } = await supabase
-      .from('cvl_cases')
-      .select('id')
-      .eq('client_id', id)
-      .is('removed_at', null)
-      .maybeSingle()
-    if (caseError) throw caseError
-    if (openCase) {
-      return NextResponse.json({ error: 'This client is still in CVL: remove it from CVL before deleting it permanently.' }, { status: 409 })
+    // Archived from SBR but still active on the CVL list (migration 0047): remove from CVL first.
+    // A CVL-only client already in the CVL Archive (workflow === 'cvl') can always be deleted permanently,
+    // even if an older lead-delete archive left cvl_cases.removed_at null.
+    if (client.workflow !== 'cvl') {
+      const { data: openCase, error: caseError } = await supabase
+        .from('cvl_cases')
+        .select('id')
+        .eq('client_id', id)
+        .is('removed_at', null)
+        .maybeSingle()
+      if (caseError) throw caseError
+      if (openCase) {
+        return NextResponse.json({ error: 'This client is still in CVL: remove it from CVL before deleting it permanently.' }, { status: 409 })
+      }
     }
 
     // 0. Who deleted which client, when, and why it was archived (migration

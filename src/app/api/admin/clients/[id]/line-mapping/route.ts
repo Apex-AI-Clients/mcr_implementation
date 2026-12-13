@@ -33,9 +33,20 @@ export async function PUT(req: NextRequest, { params }: Params) {
     if (!parsed.success) return NextResponse.json({ error: 'Invalid request' }, { status: 400 })
 
     const supabase = getSupabaseServerClient()
-    const loaded = await loadPrintedComparison(supabase, clientId)
+    const loaded = await loadPrintedComparison(supabase, clientId, { readMissing: true })
     const selection = parsed.data.selection as MappingSelection
-    const mapping = await saveMapping(supabase, clientId, staffAuthorName(staff), selection, loaded.comparison)
+    let mapping
+    try {
+      mapping = await saveMapping(supabase, clientId, staffAuthorName(staff), selection, loaded.comparison)
+    } catch (err) {
+      // A line only printed in a comparative-only year (?earlier=1) is valid when comparative years are included.
+      if (err instanceof MappingError && /not on the (profit and loss|balance sheet)/i.test(err.message)) {
+        const withEarlier = await loadPrintedComparison(supabase, clientId, { readMissing: true, comparativeYears: true })
+        mapping = await saveMapping(supabase, clientId, staffAuthorName(staff), selection, withEarlier.comparison)
+      } else {
+        throw err
+      }
+    }
     // The key figures are worked out and stored BEFORE the answer, so the screen shows the new numbers at
     // once; the independent AI check (never on a page load) follows after the answer is sent.
     const changed = await recomputeAfterChoice(supabase, clientId, MEANINGS.map((m) => m.key).filter((k) => selection[k]), loaded)

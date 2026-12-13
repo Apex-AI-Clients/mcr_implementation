@@ -14,8 +14,9 @@ import { DPN_TYPE_LABEL, type DpnAmounts, type DpnManualReason, type DpnParseRes
 /**
  * Bump when the parser changes what it reads, so stored notices can be re-read.
  * 2 (16 Nov 2026): values wrapped over two lines; three-column tables (0056).
+ * 3 (11 Dec 2026): SGC notices read automatically; lockdown vs removable three-column remission.
  */
-export const DPN_PARSER_VERSION = 2
+export const DPN_PARSER_VERSION = 3
 
 type NoticeTable = Database['public']['Tables']['director_penalty_notices']
 export type NoticeRow = NoticeTable['Row']
@@ -253,10 +254,12 @@ export function noticeTypeLabel(notice: Pick<StoredNotice, 'type'>): string | nu
 }
 
 /** What the notice card says about a three-column notice; null for the usual five columns. */
-export function tableLayoutNote(notice: Pick<StoredNotice, 'tableLayout'>): string | null {
-  return notice.tableLayout === 'three_column'
-    ? 'This notice has no Column 4/5 split: its table has three columns, and it says every amount is removed if the company pays, or an SBR practitioner, administrator or liquidator is appointed, within 21 days. All of the unpaid amount is shown as removable; none stays with the director.'
-    : null
+export function tableLayoutNote(notice: Pick<StoredNotice, 'tableLayout'> & { totals?: DpnAmounts | null }): string | null {
+  if (notice.tableLayout !== 'three_column') return null
+  if (notice.totals && notice.totals.column5 > 0 && notice.totals.column4 === 0) {
+    return 'This notice has no Column 4/5 split: its table has three columns, and it says the penalty is remitted only if the company pays within 21 days (no appointment option). All of the unpaid amount stays with the director unless paid.'
+  }
+  return 'This notice has no Column 4/5 split: its table has three columns, and it says every amount is removed if the company pays, or an SBR practitioner, administrator or liquidator is appointed, within 21 days. All of the unpaid amount is shown as removable; none stays with the director.'
 }
 
 export function noticeDeadline(notice: Pick<StoredNotice, 'issuedOn'>): string | null {

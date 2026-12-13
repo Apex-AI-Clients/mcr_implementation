@@ -24,6 +24,8 @@ export interface AccountPeriodAmount {
   cents: number
   /** The account's rows for it, in the ATO's words. */
   rows: string[]
+  /** Individual entries with processed dates, so notices issued before a later amended BAS still verify. */
+  entries?: { cents: number; processed: string | null; row: string }[]
 }
 
 export interface NoticeAccount {
@@ -44,11 +46,12 @@ const iso = (d: Date) => `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).pa
  */
 export function noticeAccountFrom(accounts: readonly { file: IcaFile; reconciliation: Reconciliation }[]): NoticeAccount {
   const byPeriod = new Map<string, AccountPeriodAmount>()
-  const add = (period: string, type: DpnType, cents: number, row: string) => {
+  const add = (period: string, type: DpnType, cents: number, processed: string | null, row: string) => {
     const key = `${period}|${type}`
-    const e = byPeriod.get(key) ?? { cents: 0, rows: [] }
+    const e = byPeriod.get(key) ?? { cents: 0, rows: [], entries: [] }
     e.cents += cents
     e.rows.push(row)
+    ;(e.entries ??= []).push({ cents, processed, row })
     byPeriod.set(key, e)
   }
   for (const { file, reconciliation } of accounts) {
@@ -57,7 +60,7 @@ export function noticeAccountFrom(accounts: readonly { file: IcaFile; reconcilia
       const end = extractPeriodEnding(head.description)
       if (!end) continue
       if (/^PAYG Withholding \(STP Reported\)/i.test(head.description)) {
-        add(iso(end), 'paygw', head.debit - head.credit, `${head.rawProcessed} ${head.description} ${head.rawDebit || head.rawCredit}`)
+        add(iso(end), 'paygw', head.debit - head.credit, head.processed, `${head.rawProcessed} ${head.description} ${head.rawDebit || head.rawCredit}`)
         continue
       }
       if (!/activity statement/i.test(head.description) || /penalty/i.test(head.description)) continue
@@ -65,7 +68,7 @@ export function noticeAccountFrom(accounts: readonly { file: IcaFile; reconcilia
         const sub = file.rows[p]
         const line = sub.description.replace(/^- /, '').trim().toLowerCase()
         const type: DpnType | null = line === 'gst' ? 'gst' : line === 'payg withholding' ? 'paygw' : null
-        if (type) add(iso(end), type, sub.debit - sub.credit, `${head.rawProcessed} ${head.description}: ${sub.description} ${sub.rawDebit || sub.rawCredit}`)
+        if (type) add(iso(end), type, sub.debit - sub.credit, head.processed, `${head.rawProcessed} ${head.description}: ${sub.description} ${sub.rawDebit || sub.rawCredit}`)
       }
     }
   }
@@ -124,7 +127,16 @@ export function proveNotice(
       const e = account.byPeriod.get(`${r.periodTo}|${notice.type}`)
       if (!e) outside.push({ periodFrom: r.periodFrom, periodTo: r.periodTo })
       else if (e.cents === r.column2) matched++
-      else mismatches.push({ periodFrom: r.periodFrom, periodTo: r.periodTo, notice: r.column2, account: e.cents, accountRows: e.rows })
+      else {
+        // An amended statement processed AFTER the DPN was issued changes the ATO account's current sum
+        // without invalidating what the ATO printed on the earlier notice.
+        const asAtIssue =
+          notice.issuedOn && e.entries?.some((x) => x.processed && x.processed > notice.issuedOn!)
+            ? e.entries.filter((x) => !x.processed || x.processed <= notice.issuedOn!).reduce((s, x) => s + x.cents, 0)
+            : null
+        if (asAtIssue !== null && asAtIssue === r.column2) matched++
+        else mismatches.push({ periodFrom: r.periodFrom, periodTo: r.periodTo, notice: r.column2, account: e.cents, accountRows: e.rows })
+      }
     }
     cross = { periods: notice.rows.length, matched, outside, mismatches }
   }

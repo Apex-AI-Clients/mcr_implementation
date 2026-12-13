@@ -7,6 +7,9 @@ import { Badge } from '@/components/ui/Badge'
 import { DpnExportButtons } from '@/components/admin/dpn/DpnExportButtons'
 import { DpnNoticeList } from '@/components/admin/dpn/DpnNoticeList'
 import { buildDpnPanel, formatCents, sydneyToday } from '@/lib/dpn/view'
+import { directorNameMatches } from '@/lib/dpn/checks'
+import { DPN_PARSER_VERSION } from '@/lib/dpn/stored'
+import { readAndStoreNotice } from '@/lib/dpn/store'
 import {
   DPN_EXPORT_SOURCE_NOTE,
   DPN_TABLE_LEGEND,
@@ -66,16 +69,30 @@ export async function DirectorPenaltyNoticesView({ id, workspace }: ClientPageVi
   const elsewhere = sharedPageRedirect(client, workspace, '/director-penalty-notices')
   if (elsewhere) redirect(elsewhere)
 
-  const [{ data: docs }, { data: noticeRows }, { data: company }] = await Promise.all([
+  const [{ data: docs }, { data: initialNoticeRows }, { data: company }] = await Promise.all([
     supabase
       .from('documents')
-      .select('id, original_filename')
+      .select('id, original_filename, file_path')
       .eq('client_id', id)
       .eq('doc_category', 'director_penalty_notices')
       .order('uploaded_at', { ascending: false }),
     supabase.from('director_penalty_notices').select('*').eq('client_id', id),
     supabase.from('company_details').select('acn_number, directors').eq('client_id', id).maybeSingle(),
   ])
+
+  // Re-read any automatically parsed notice from an older parser version (e.g. SGC notices stored before v3).
+  let noticeRows = initialNoticeRows ?? []
+  const byDoc = new Map(noticeRows.map((r) => [r.document_id, r]))
+  const staleDocs = (docs ?? []).filter((d) => {
+    if (!d.file_path) return false
+    const row = byDoc.get(d.id)
+    return !row || (row.source === 'parsed' && (row.parser_version ?? 0) < DPN_PARSER_VERSION)
+  })
+  if (staleDocs.length > 0) {
+    await Promise.all(staleDocs.map((d) => readAndStoreNotice(supabase, { id: d.id, client_id: id, file_path: d.file_path! })))
+    const { data: refreshed } = await supabase.from('director_penalty_notices').select('*').eq('client_id', id)
+    if (refreshed) noticeRows = refreshed
+  }
 
   const todayIso = sydneyToday()
   const panel = buildDpnPanel({
@@ -314,70 +331,107 @@ function NoticesTable({ notices }: { notices: SummaryNotice[] }) {
 
 function DirectorTotals({ summary }: { summary: DpnSummary }) {
   const current = summary.notices.filter((n) => n.standing === 'current')
-  const theirs = (director: string, type?: string) => current.filter((n) => n.directorName === director && (!type || n.type === type))
+  const theirs = (director: string, type?: string) =>
+    current.filter((n) => directorNameMatches(director, n.directorName) && (!type || n.type === type))
   const headings = amountHeadings(summary.directors.flatMap((d) => d.byType.map((t) => t.type)))
-  // Any current notice not proven (dpn/proof.ts): the directors' totals wait too.
-  if (current.some((n) => n.proof?.status !== 'verified')) {
-    return (
-      <section aria-labelledby="dpn-directors-heading">
-        <SectionTitle id="dpn-directors-heading">By director (current notices)</SectionTitle>
-        <p className="text-sm text-foreground/60">Being prepared: a notice is not proven yet, and is listed below as printed.</p>
-      </section>
-    )
-  }
   return (
     <section aria-labelledby="dpn-directors-heading">
-      <SectionTitle id="dpn-directors-heading">By director (current notices)</SectionTitle>
+      <SectionTitle id="dpn-directors-heading">
+        By director (current notices)
+        {summary.directors.length > 1 && (
+          <span className="ml-2 font-normal text-foreground/50">· {summary.directors.length} directors</span>
+        )}
+      </SectionTitle>
       <p className="-mt-2 mb-3 text-xs text-foreground/50">
-        Each director receives their own notice for the same company debt, so these are not added together: the
-        company figures above count each period once.
+        Each director receives their own notices and may be personally liable for different amounts. Company totals above count each period once.
       </p>
-      <div className="overflow-x-auto rounded-xl border border-border bg-card">
-        <table className="w-full min-w-[860px] text-sm">
-          <thead>
-            <tr className="border-b border-border text-left align-bottom text-xs text-foreground/50">
-              <th className="px-3 py-2 font-medium">Director</th>
-              <th className="px-3 py-2 font-medium">Type</th>
-              <AmountHeaders headings={headings} />
-            </tr>
-          </thead>
-          <tbody>
-            {summary.directors.flatMap((d) => [
-              ...d.byType.map((t, i) => (
-                <tr key={`${d.directorName}-${t.type}`} className="border-b border-border">
-                  <td className="px-3 py-2">{i === 0 ? d.directorName : ''}</td>
-                  <td className="px-3 py-2">{typeLabel(t.type)}</td>
-                  {AMOUNT_KEYS.map((key) => (
-                    <td key={key} className="px-3 py-2 text-right tabular-nums">
-                      <SourcedAmount
-                        value={t.totals[key] / 100}
-                        text={formatCents(t.totals[key])}
-                        source={totalSource(`${d.directorName}, ${typeLabel(t.type)}: ${headings[key]}`, theirs(d.directorName, t.type), key, t.totals[key], 'Their own current notices, each period once.')}
-                      />
-                    </td>
-                  ))}
-                </tr>
-              )),
-              ...(d.byType.length > 1
-                ? [
-                    <tr key={`${d.directorName}-all`} className="border-b border-border font-medium">
-                      <td className="px-3 py-2" />
-                      <td className="px-3 py-2">All types</td>
-                      {AMOUNT_KEYS.map((key) => (
-                        <td key={key} className="px-3 py-2 text-right tabular-nums">
+      <div className="space-y-4">
+        {summary.directors.map((d) => {
+          const mine = theirs(d.directorName)
+          const held = mine.some((n) => n.proof?.status !== 'verified')
+          return (
+            <div key={d.directorName} className="overflow-x-auto rounded-xl border border-border bg-card">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-surface/40 px-4 py-2.5">
+                <div className="flex items-center gap-2">
+                  <h3 className="text-sm font-semibold text-foreground">{d.directorName}</h3>
+                  <Badge variant="muted">
+                    {mine.length} current {mine.length === 1 ? 'notice' : 'notices'}
+                  </Badge>
+                </div>
+                {!held && (
+                  <div className="flex flex-wrap items-center gap-3 text-xs tabular-nums">
+                    <span className="text-foreground/70">
+                      Unpaid:{' '}
+                      <strong className="text-foreground">
+                        <SourcedAmount
+                          value={d.overall.column3 / 100}
+                          text={formatCents(d.overall.column3)}
+                          source={totalSource(`${d.directorName}, all types: ${headings.column3}`, mine, 'column3', d.overall.column3, 'Their own current notices, each period once.')}
+                        />
+                      </strong>
+                    </span>
+                    {d.overall.column5 > 0 && (
+                      <span className="text-destructive">
+                        Stays with director unless paid:{' '}
+                        <strong>
                           <SourcedAmount
-                            value={d.overall[key] / 100}
-                            text={formatCents(d.overall[key])}
-                            source={totalSource(`${d.directorName}, all types: ${headings[key]}`, theirs(d.directorName), key, d.overall[key], 'Their own current notices, each period once.')}
+                            value={d.overall.column5 / 100}
+                            text={formatCents(d.overall.column5)}
+                            source={totalSource(`${d.directorName}, all types: ${headings.column5}`, mine, 'column5', d.overall.column5, 'Their own current notices, each period once.')}
                           />
-                        </td>
-                      ))}
-                    </tr>,
-                  ]
-                : []),
-            ])}
-          </tbody>
-        </table>
+                        </strong>
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
+              {held ? (
+                <p className="px-4 py-3 text-sm text-foreground/60">
+                  Being prepared: a current notice for {d.directorName} is not proven yet, and is listed below as printed.
+                </p>
+              ) : (
+                <table className="w-full min-w-[780px] text-sm">
+                  <thead>
+                    <tr className="border-b border-border text-left align-bottom text-xs text-foreground/50">
+                      <th className="px-3 py-2 font-medium">Type</th>
+                      <AmountHeaders headings={headings} />
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {d.byType.map((t) => (
+                      <tr key={`${d.directorName}-${t.type}`} className="border-b border-border last:border-0">
+                        <td className="px-3 py-2">{typeLabel(t.type)}</td>
+                        {AMOUNT_KEYS.map((key) => (
+                          <td key={key} className="px-3 py-2 text-right tabular-nums">
+                            <SourcedAmount
+                              value={t.totals[key] / 100}
+                              text={formatCents(t.totals[key])}
+                              source={totalSource(`${d.directorName}, ${typeLabel(t.type)}: ${headings[key]}`, theirs(d.directorName, t.type), key, t.totals[key], 'Their own current notices, each period once.')}
+                            />
+                          </td>
+                        ))}
+                      </tr>
+                    ))}
+                    {d.byType.length > 1 && (
+                      <tr key={`${d.directorName}-all`} className="border-t border-border bg-surface/30 font-medium">
+                        <td className="px-3 py-2">All types</td>
+                        {AMOUNT_KEYS.map((key) => (
+                          <td key={key} className="px-3 py-2 text-right tabular-nums">
+                            <SourcedAmount
+                              value={d.overall[key] / 100}
+                              text={formatCents(d.overall[key])}
+                              source={totalSource(`${d.directorName}, all types: ${headings[key]}`, mine, key, d.overall[key], 'Their own current notices, each period once.')}
+                            />
+                          </td>
+                        ))}
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          )
+        })}
       </div>
     </section>
   )

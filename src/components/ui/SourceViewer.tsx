@@ -2,7 +2,7 @@
 
 import { useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { AlertCircle, Check, Download, FileText, Minus, Plus, X } from 'lucide-react'
+import { AlertCircle, Check, Download, FileText, Loader2, Minus, Plus, X } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import type { AmountSource, PrintedCandidate, PrintedItem } from '@/lib/sources'
 import { locateLine, type Box } from '@/lib/pdf/locateLine'
@@ -844,8 +844,13 @@ function RowActions({
   onMoveRow: (from: string, key: string) => void
 }) {
   const inside = tools.included.has(row.rowKey)
+  const adding = tools.busy === `add:${row.rowKey}`
+  const removing = tools.busy === `remove:${row.rowKey}`
+  const workingHere = adding || removing
   const b = row.box
-  const reveal = 'opacity-0 transition-opacity duration-150 ease-out group-hover:opacity-100 group-focus-within:opacity-100 motion-reduce:transition-none'
+  const reveal = workingHere
+    ? 'opacity-100'
+    : 'opacity-0 transition-opacity duration-150 ease-out group-hover:opacity-100 group-focus-within:opacity-100 motion-reduce:transition-none'
   function keys(e: ReactKeyboardEvent<HTMLButtonElement>) {
     if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) {
       e.preventDefault()
@@ -856,15 +861,18 @@ function RowActions({
   return (
     <div
       data-testid="pdf-row"
-      className="group absolute rounded-[3px] transition-colors duration-150 focus-within:bg-accent/10 hover:bg-accent/10 motion-reduce:transition-none"
+      className={cn(
+        'group absolute rounded-[3px] transition-colors duration-150 focus-within:bg-accent/10 hover:bg-accent/10 motion-reduce:transition-none',
+        workingHere && 'bg-accent/15',
+      )}
       style={{ left: (b.x - 4) * zoom, top: (b.y - 2) * zoom, width: (b.width + 8) * zoom, height: (b.height + 4) * zoom }}
     >
       <div className={cn('absolute left-full top-1/2 z-10 ml-1.5 flex -translate-y-1/2 items-center gap-1 whitespace-nowrap', reveal)}>
         {inside ? (
           <>
             <span className="inline-flex h-6 items-center gap-1 rounded-full bg-success/15 px-2 text-[11px] font-medium text-success">
-              <Check className="h-3 w-3" aria-hidden="true" />
-              Included
+              {removing ? <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" /> : <Check className="h-3 w-3" aria-hidden="true" />}
+              {removing ? 'Removing…' : 'Included'}
             </span>
             <button
               type="button"
@@ -891,10 +899,13 @@ function RowActions({
             onFocus={() => onFocusRow(row.rowKey)}
             onKeyDown={keys}
             onClick={() => tools.onAdd(row.rowKey, row.label)}
-            className="inline-flex h-6 items-center gap-1 rounded-full bg-accent px-2.5 text-[11px] font-medium text-white shadow-sm hover:bg-accent/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-1 disabled:opacity-40"
+            className={cn(
+              'inline-flex h-6 items-center gap-1 rounded-full bg-accent px-2.5 text-[11px] font-medium text-white shadow-sm hover:bg-accent/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-1',
+              adding ? 'opacity-90' : 'disabled:opacity-40',
+            )}
           >
-            <Plus className="h-3 w-3" aria-hidden="true" />
-            {tools.multiple ? 'Add to' : 'Use for'} {tools.figure}
+            {adding ? <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" /> : <Plus className="h-3 w-3" aria-hidden="true" />}
+            {adding ? 'Adding…' : `${tools.multiple ? 'Add to' : 'Use for'} ${tools.figure}`}
           </button>
         )}
       </div>

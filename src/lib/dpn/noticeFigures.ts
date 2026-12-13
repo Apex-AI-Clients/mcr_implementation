@@ -1,4 +1,5 @@
 import { columnLabels, type DpnSummary } from './summary'
+import { directorNameMatches } from './checks'
 import { DPN_TYPE_LABEL, type DpnType } from './types'
 
 /**
@@ -24,6 +25,8 @@ export interface DpnNoticeFigures {
   issuedOn: string
   byType: { type: DpnType; label: string; unpaid: number; removable: number; staysWithDirector: number; deadline: string }[]
   notices: number
+  /** Per-director totals from their own current notices (for separating multi-director liabilities). */
+  directors?: { directorName: string; unpaid: number; removable: number; staysWithDirector: number; notices: number; heldBack: boolean }[]
   /** Each current notice, with its rows as printed (Columns 2–5, in dollars), newest first. */
   items: DpnNoticeItem[]
   /**
@@ -40,6 +43,8 @@ export interface DpnNoticeItem {
   filename: string
   type: DpnType
   label: string
+  /** Director named on this notice ("TO: ..."). */
+  directorName?: string
   reference: string | null
   issuedOn: string
   deadline: string
@@ -81,11 +86,23 @@ export function dpnNoticeFigures(summary: DpnSummary): DpnNoticeFigures | null {
       deadline: t.earliestDeadline,
     })),
     notices: current.length,
+    directors: summary.directors.map((d) => {
+      const mine = current.filter((n) => directorNameMatches(d.directorName, n.directorName))
+      return {
+        directorName: d.directorName,
+        unpaid: dollars(d.overall.column3),
+        removable: dollars(d.overall.column4),
+        staysWithDirector: dollars(d.overall.column5),
+        notices: mine.length,
+        heldBack: mine.some((n) => n.proof?.status !== 'verified'),
+      }
+    }),
     items: current.map((n) => ({
       documentId: n.documentId,
       filename: n.filename,
       type: n.type,
       label: DPN_TYPE_LABEL[n.type],
+      directorName: n.directorName,
       reference: n.reference,
       issuedOn: n.issuedOn,
       deadline: n.deadline,

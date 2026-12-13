@@ -16,7 +16,7 @@ import type { EntryField, EntryMap, EntryTable } from '@/lib/cvl/entryMap'
 import type { Prefill } from '@/lib/cvl/prefill'
 import type { EntryState } from '@/lib/cvl/drafts'
 import { fetchWithTimeout, withTimeout } from '@/lib/fetchWithTimeout'
-import { isUnsure, UNSURE } from '@/lib/forms/unsure'
+import { isB24DateKey, isUnsure, UNSURE } from '@/lib/forms/unsure'
 import { UnlockFormsButton } from './FormCompletion'
 
 interface CvlFormEditorProps {
@@ -1282,9 +1282,23 @@ function FieldInput({
   } else {
     // A draft holding "28/09/2016" (or ISO) shows as the date it is, always DD/MM/YYYY (DateInput).
     const shown = f.type === 'date' ? isoDateForInput(value) : value
-    // Every date can be "Unsure" or a date (27 Nov 2026).
+    // Only B24 dates offer "Unsure" / "Enter a date" (9 Dec 2026); every other date is a plain date field.
     control = f.type === 'date' ? (
-      <UnsureDate id={id} value={value} onChange={onChange} info={info} />
+      isB24DateKey(f.key) ? (
+        <UnsureDate id={id} value={value} onChange={onChange} info={info} />
+      ) : (
+        <div className="flex items-center gap-1">
+          <span className="w-44">
+            <DateInput
+              id={id}
+              value={shown === null || shown === undefined || isUnsure(value) ? null : String(shown)}
+              onChange={(iso) => onChange(iso)}
+              className={inputClass}
+            />
+          </span>
+          {info}
+        </div>
+      )
     ) : (
       <div className="flex items-center gap-1">
         <input
@@ -1554,40 +1568,17 @@ function InlineAnswer({ field: f, value, onChange }: { field: EntryField; value:
 
 /* ---------------- appendix tables ---------------- */
 
-/** A table's date cell: "Unsure" or a date, switched with one small button (27 Nov 2026). */
+/** A table's date cell: plain date input only (9 Dec 2026: "Unsure" is only on B24). */
 function CellDate({ label, value, onChange }: { label: string; value: FieldValue; onChange: (v: FieldValue) => void }) {
-  const unsure = isUnsure(value)
-  const [lastDate, setLastDate] = useState<FieldValue>(unsure ? null : value)
+  const clean = isUnsure(value) ? null : value
   return (
-    <span className="flex min-w-[150px] items-center gap-1">
-      {unsure ? (
-        <span className="flex-1 rounded border border-border bg-input-bg px-2 py-1 text-xs text-foreground/60">Unsure</span>
-      ) : (
-        <DateInput
-          aria-label={label}
-          value={value === null || value === undefined ? null : String(isoDateForInput(value))}
-          onChange={(iso) => {
-            setLastDate(iso)
-            onChange(iso)
-          }}
-          className="w-full rounded border border-border bg-input-bg px-2 py-1 text-xs text-foreground focus:border-accent focus:outline-none"
-        />
-      )}
-      <button
-        type="button"
-        aria-label={unsure ? `${label}: enter a date` : `${label}: mark as Unsure`}
-        aria-pressed={unsure}
-        onClick={() => {
-          if (unsure) onChange(lastDate ?? null)
-          else {
-            setLastDate(value)
-            onChange(UNSURE)
-          }
-        }}
-        className="shrink-0 rounded border border-border px-1.5 py-1 text-[11px] text-accent hover:bg-accent/10"
-      >
-        {unsure ? 'Date' : 'Unsure'}
-      </button>
+    <span className="flex min-w-[130px] items-center">
+      <DateInput
+        aria-label={label}
+        value={clean === null || clean === undefined ? null : String(isoDateForInput(clean))}
+        onChange={(iso) => onChange(iso)}
+        className="w-full rounded border border-border bg-input-bg px-2 py-1 text-xs text-foreground focus:border-accent focus:outline-none"
+      />
     </span>
   )
 }
@@ -1677,8 +1668,7 @@ function TableInput({ table, rows, sources, onChange }: { table: EntryTable; row
       </div>
       <button
         type="button"
-        // A new row's dates start at "Unsure" (27 Nov 2026); a row with nothing else in it is never printed.
-        onClick={() => onChange([...rows, Object.fromEntries(table.columns.filter((c) => c.type === 'date').map((c) => [c.key, UNSURE]))])}
+        onClick={() => onChange([...rows, {}])}
         className="mt-2 inline-flex items-center gap-1 text-xs font-medium text-accent hover:underline"
       >
         <Plus className="h-3.5 w-3.5" />

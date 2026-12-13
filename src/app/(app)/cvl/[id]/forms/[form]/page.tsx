@@ -5,7 +5,7 @@ import { CURRENT_VERSION, FORM_CODES, formVersion } from '@/lib/forms/registry'
 import type { FormCode } from '@/lib/forms/types'
 import { loadCvlContext } from '@/lib/cvl/context'
 import { isSubject, prefillForm, subjectsFor, type Subject } from '@/lib/cvl/prefill'
-import { entryState, readDraft, savedA7Total, savedSummaryDate } from '@/lib/cvl/drafts'
+import { entryState, readDraft, savedA4CashAtBank, savedA7Total, savedSummaryDate } from '@/lib/cvl/drafts'
 import { entryMap } from '@/lib/cvl/entryMap'
 import { CvlFormEditor } from '@/components/cvl/CvlFormEditor'
 import { completionKey, loadCompletedForms } from '@/lib/cvl/completion'
@@ -51,7 +51,12 @@ export default async function CvlFormPage({ params, searchParams }: Props) {
       .in('form_code', ['509', '507a'])
       .eq('subject', 'company'),
   ])
-  const ctx = { ...loaded, summaryDate: savedSummaryDate(form509 ?? []), a7Total: savedA7Total(form509 ?? []) }
+  const ctx = {
+    ...loaded,
+    summaryDate: savedSummaryDate(form509 ?? []),
+    a4CashAtBank: savedA4CashAtBank(form509 ?? []),
+    a7Total: savedA7Total(form509 ?? []),
+  }
   if (!client) notFound()
   const elsewhere = sharedPageRedirect(client, 'cvl', `/forms/${code}`)
   // Forms are CVL only: an SBR file opens its client page, not an SBR form page.

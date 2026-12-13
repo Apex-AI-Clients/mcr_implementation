@@ -91,6 +91,8 @@ export interface CvlContext {
    * case's drafts, which the callers have (drafts.ts savedSummaryDate).
    */
   summaryDate?: string | null
+  /** Part A's Table A4 Cash at bank totals, as saved (drafts.ts savedA4CashAtBank): Form 509's 1(d). */
+  a4CashAtBank?: { valuation: number; realisable: number } | null
   /** Part A's Table A7 "Amount owing", added up as saved (drafts.ts savedA7Total): Form 509's row 6. */
   a7Total?: number | null
 }

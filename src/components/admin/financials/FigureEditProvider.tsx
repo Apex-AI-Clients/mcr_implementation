@@ -160,27 +160,34 @@ export function FigureEditProvider({ clientId, comparison, rows, mapping, possib
 
       async remove(edit, rowKey) {
         const m = edit.meaning
+        const valid = (target: Meaning) =>
+          new Set(comparison.tables.filter((t) => t.kind === MEANING[target].statement).flatMap((t) => t.rows.filter((r) => r.style !== 'heading').map((r) => r.key)))
         const lines = linesOf(m, answered)
         // The last line too: the figure is then "not printed" (the owner, 30 Nov 2026).
         if (!isLoan(m)) {
-          const rest = lines.filter((k) => k !== rowKey)
+          const ok = valid(m)
+          const rest = lines.filter((k) => k !== rowKey && ok.has(k))
           return put(edit, answer(m, rest.length ? { rowKeys: rest } : { none: true }))
         }
         // A loan line sits on the side its section and sign say, whichever side it was chosen for: take it off the one that holds it.
         const holder = LOAN_SIDES.find((s) => choiceOf(s, answered).rowKeys.includes(rowKey)) ?? m
+        const ok = valid(holder)
         const held = choiceOf(holder, answered).rowKeys.includes(rowKey) ? choiceOf(holder, answered).rowKeys : lines
-        const rest = held.filter((k) => k !== rowKey)
+        const rest = held.filter((k) => k !== rowKey && ok.has(k))
         return put(edit, answer(holder, rest.length ? { rowKeys: rest } : { none: true }))
       },
 
       async add(edit, rowKey) {
         const m = edit.meaning
         if (!MEANING[m].multiple) return put(edit, answer(m, { rowKeys: [rowKey] }))
+        const valid = new Set(comparison.tables.filter((t) => t.kind === MEANING[m].statement).flatMap((t) => t.rows.filter((r) => r.style !== 'heading').map((r) => r.key)))
         if (isLoan(m)) {
           const other = LOAN_SIDES.find((s) => s !== m)!
-          if (choiceOf(other, answered).rowKeys.includes(rowKey)) return fail(`“${labelOf(rowKey)}” is already one of the loan account lines.`)
+          if (choiceOf(other, answered).rowKeys.filter((k) => valid.has(k)).includes(rowKey)) return fail(`“${labelOf(rowKey)}” is already one of the loan account lines.`)
         }
-        return put(edit, answer(m, { rowKeys: [...new Set([...choiceOf(m, answered).rowKeys, rowKey])] }))
+        // Ignore stale rowKeys from replaced/deleted statements so adding a valid Balance Sheet line never fails validation.
+        const existing = choiceOf(m, answered).rowKeys.filter((k) => valid.has(k))
+        return put(edit, answer(m, { rowKeys: [...new Set([...existing, rowKey])] }))
       },
 
       dismiss: (edit, rowKey) => send(edit, `/api/admin/clients/${clientId}/line-dismissals`, { method: 'POST', body: JSON.stringify({ meaning: edit.meaning, rowKey }) }),

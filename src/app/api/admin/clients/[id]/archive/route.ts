@@ -26,16 +26,27 @@ export async function POST(_req: NextRequest, { params }: Params) {
 
     const { data: client, error: lookupError } = await supabase
       .from('clients')
-      .select('id, archived_at')
+      .select('id, archived_at, workflow')
       .eq('id', id)
       .maybeSingle()
     if (lookupError) throw lookupError
     if (!client) return NextResponse.json({ error: 'Client not found' }, { status: 404 })
     if (client.archived_at) return NextResponse.json({ ok: true, archivedAt: client.archived_at })
 
-    const update = archiveUpdate('client_deleted', staffAuthorName(staff))
+    const by = staffAuthorName(staff)
+    const update = archiveUpdate('client_deleted', by)
     const { error } = await supabase.from('clients').update(update).eq('id', id)
     if (error) throw error
+
+    // Keep cvl_cases.removed_at in sync when archiving a CVL-only file so it does not stay marked active in CVL.
+    if (client.workflow === 'cvl') {
+      const { error: cvlError } = await supabase
+        .from('cvl_cases')
+        .update({ removed_at: update.archived_at, removed_by: by })
+        .eq('client_id', id)
+        .is('removed_at', null)
+      if (cvlError) throw cvlError
+    }
 
     return NextResponse.json({ ok: true, archivedAt: update.archived_at })
   } catch (err) {
