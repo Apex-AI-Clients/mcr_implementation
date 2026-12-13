@@ -35,8 +35,14 @@ export function KeyFigurePicker({ comparison, meaning, current, currentNone = fa
   const info = MEANING[meaning]
   const [all, setAll] = useState(false)
   const [query, setQuery] = useState('')
-  const [picked, setPicked] = useState<string[]>(currentNone ? [NONE] : current)
-  const rows = useMemo(() => pickerRows(comparison, meaning, current, { all }), [comparison, meaning, current, all])
+  // Drop stale rowKeys from replaced/deleted statements so hidden uncheckable keys are never sent back to saveMapping.
+  const validKeys = useMemo(
+    () => new Set(comparison.tables.filter((t) => t.kind === info.statement).flatMap((t) => t.rows.filter((r) => r.style !== 'heading').map((r) => r.key))),
+    [comparison, info.statement],
+  )
+  const validCurrent = useMemo(() => current.filter((k) => validKeys.has(k)), [current, validKeys])
+  const [picked, setPicked] = useState<string[]>(currentNone ? [NONE] : validCurrent)
+  const rows = useMemo(() => pickerRows(comparison, meaning, validCurrent, { all }), [comparison, meaning, validCurrent, all])
   const shown = rows.filter((r) => matchesSearch(r, query))
   const none = picked.includes(NONE)
   const chosenRows = rows.filter((r) => picked.includes(r.key))

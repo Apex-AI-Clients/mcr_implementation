@@ -97,6 +97,20 @@ describe('summariseNotices — current and history', () => {
     expect(summary.notices.every((n) => n.standing === 'current')).toBe(true)
     expect(summary.companyByType.map((t) => t.type)).toEqual(['paygw', 'gst'])
   })
+
+  it('keeps an earlier notice current when it covers different periods than a newer notice of the same type', () => {
+    const jan = view({ issuedOn: '2026-01-20', rows: [Q1(5_000_00, 5_000_00)] })
+    const jun = view({ issuedOn: '2026-06-04', rows: [Q2(2_000_00, 2_000_00)] })
+    const summary = summariseNotices([jan, jun], TODAY)
+
+    expect(summary.notices.map((n) => [n.documentId, n.standing])).toEqual([
+      [jun.documentId, 'current'],
+      [jan.documentId, 'current'],
+    ])
+    expect(summary.companyByType[0].totals.column3).toBe(7_000_00)
+    expect(summary.companyByType[0].periods).toBe(2)
+    expect(summary.directors[0].overall.column3).toBe(7_000_00)
+  })
 })
 
 describe('summariseNotices — directors and the company', () => {
@@ -167,7 +181,7 @@ describe('labels', () => {
     expect(columnHeading('column2', ['paygw', 'gst', 'paygw'])).toBe(
       'Amount withheld / Net amount from the latest Business Activity Statement',
     )
-    expect(columnHeading('column2', ['sgc'])).toBe('Amount on the notice')
+    expect(columnHeading('column2', ['sgc'])).toBe('Amount of superannuation guarantee charge less late payment offset (if any)')
     expect(columnHeading('column2', [null])).toBe('Amount on the notice')
     expect(columnHeading('column2', [])).toBe('Amount on the notice')
     expect(columnHeading('column1', [])).toBe('Period')

@@ -11,6 +11,7 @@ import type { DpnRiskBreakdown } from '@/lib/analysis/types'
 import { lateSinceNil, lateStatements, type LateStatementRow } from '@/lib/analysis/lateList'
 import type { DpnNoticeFigures, DpnNoticeItem } from '@/lib/dpn/noticeFigures'
 import { byTaxType, type NoticeCell, type TaxTypeRow } from '@/lib/dpn/byTaxType'
+import { directorNameMatches } from '@/lib/dpn/checks'
 import { dateText } from '@/lib/dates'
 
 /**
@@ -217,11 +218,67 @@ export function DirectorPenaltySection({
 }
 
 function NoticesList({ notices, dpnPage, fileName }: { notices: DpnNoticeFigures | null; dpnPage?: string; fileName: string }) {
+  const directors = notices?.directors ?? []
+  const multipleDirectors = directors.length > 1
+  const noticeLink = dpnPage ? { kind: 'href' as const, href: dpnPage, label: 'Open the director penalty notices' } : null
   return (
-    <div data-testid="dpn-notices-list" className="space-y-2 border-t border-border/40 pt-4">
+    <div data-testid="dpn-notices-list" className="space-y-3 border-t border-border/40 pt-4">
       <h4 className="text-sm font-semibold text-foreground">From the ATO&apos;s director penalty notices</h4>
+      {multipleDirectors && (
+        <div className="space-y-2">
+          <p className="text-xs font-semibold uppercase tracking-wide text-foreground/50">By director ({directors.length} directors)</p>
+          <div className="grid gap-2 sm:grid-cols-2">
+            {directors.map((d) => (
+              <div key={d.directorName} className="rounded-lg border border-border bg-surface/40 p-3 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-foreground">{d.directorName}</span>
+                  <span className="text-foreground/50">{d.notices} {d.notices === 1 ? 'notice' : 'notices'}</span>
+                </div>
+                {d.heldBack ? (
+                  <p className="mt-1 text-foreground/55">{BEING_PREPARED}</p>
+                ) : (
+                  <dl className="mt-1.5 space-y-0.5 text-foreground/75">
+                    <div className="flex justify-between gap-2">
+                      <dt>Unpaid</dt>
+                      <dd className="font-semibold tabular-nums text-foreground">
+                        <SourcedAmount
+                          value={d.unpaid}
+                          format={aud}
+                          source={{ from: [`${d.directorName}: unpaid`, 'Column 3 of this director’s current notices, each period once.'], link: noticeLink }}
+                        />
+                      </dd>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <dt>Stays with director unless paid</dt>
+                      <dd className="tabular-nums">
+                        <SourcedAmount
+                          value={d.staysWithDirector}
+                          format={aud}
+                          source={{ from: [`${d.directorName}: stays with director unless paid`, 'Column 5 of this director’s current notices, each period once.'], link: noticeLink }}
+                        />
+                      </dd>
+                    </div>
+                  </dl>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
       {!notices || notices.items.length === 0 ? (
         <p className="text-xs text-foreground/60">No director penalty notice uploaded.</p>
+      ) : multipleDirectors ? (
+        directors.map((d) => {
+          const mine = notices.items.filter((n) => n.directorName && directorNameMatches(d.directorName, n.directorName))
+          return (
+            <div key={d.directorName} className="space-y-2">
+              <p className="text-xs font-semibold text-foreground/75">{d.directorName}</p>
+              {mine.map((n) => (
+                <NoticeRow key={n.documentId} notice={n} fileName={fileName} />
+              ))}
+            </div>
+          )
+        })
       ) : (
         notices.items.map((n) => <NoticeRow key={n.documentId} notice={n} fileName={fileName} />)
       )}
@@ -247,6 +304,7 @@ function NoticeRow({ notice: n, fileName }: { notice: DpnNoticeItem; fileName: s
         <span className="flex flex-wrap items-center gap-2">
           <span>
             <span className="font-semibold">{n.label} notice</span>
+            {n.directorName && <span className="text-foreground/75"> · {n.directorName}</span>}
             <span className="text-foreground/60"> · issued {day(n.issuedOn)} · {n.rows.length} periods</span>
           </span>
           {n.proof.badges.length > 0 && <VerifiedBadge text={n.proof.badges.join(' · ')} />}

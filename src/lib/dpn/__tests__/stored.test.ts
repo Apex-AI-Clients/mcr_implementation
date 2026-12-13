@@ -71,9 +71,9 @@ describe('noticeFieldsFromParse', () => {
 
   it('keeps what a partial read found, for the manual form', () => {
     const fields = noticeFieldsFromParse(
-      parseDirectorPenaltyNotice(noticeLines({ noticeFor: 'superannuation guarantee charge' })),
+      parseDirectorPenaltyNotice(noticeLines({ withoutTo: true })),
     )
-    expect(fields).toMatchObject({ status: 'needs_manual', manual_reason: 'sgc', reference: SYNTHETIC.reference })
+    expect(fields).toMatchObject({ status: 'needs_manual', manual_reason: 'missing_fields', reference: SYNTHETIC.reference })
   })
 
   it('records an unreadable PDF and a file that is not a notice', () => {

@@ -116,14 +116,16 @@ describe('B14 → B15, B24 "Unsure", completed forms', () => {
     expect((document.getElementById('f-b15_reasons') as HTMLTextAreaElement).value).toBe('Lost the main customer; costs rose; ATO debt')
   })
 
-  it('every date can be "Unsure" or a date; B24 starts "Unsure" and switches either way', async () => {
+  it('only B24 dates have "Unsure" / "Enter a date"; B24 starts "Unsure" and switches either way', async () => {
     renderPartB()
-    // Every date on the form has the toggle (27 Nov 2026), B24's eight among them.
+    // Only B24's eight dates offer the Unsure toggle (9 Dec 2026); all other dates are plain date inputs.
     const groups = screen.getAllByRole('radiogroup', { name: 'Unsure or a date' })
-    expect(groups.length).toBeGreaterThan(8)
+    expect(groups).toHaveLength(8)
     const group = document.getElementById('f-b24_itr_start-mode')!
     expect(groups).toContain(group)
     expect(document.getElementById('f-b24_itr_start')).toBeNull()
+    expect(document.getElementById('f-b11_date-mode')).toBeNull()
+    expect(document.getElementById('f-b11_date')).not.toBeNull()
     fireEvent.click(group.querySelectorAll('input')[1])
     const input = document.getElementById('f-b24_itr_start') as HTMLInputElement
     fireEvent.change(input, { target: { value: '2025-07-01' } })

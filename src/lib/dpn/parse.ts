@@ -226,13 +226,25 @@ function columnStarts(line: PdfLine): TableHeader | null {
 }
 
 /**
- * The three-column notice's remission paragraph: every amount in "the above
- * table" is remitted on payment or appointment within 21 days, and no
- * paragraph for a Column 5. Read across line breaks.
+ * How a three-column notice's remission paragraph treats the whole table:
+ * - 'lockdown': payment only ("...the company complies with its obligation to
+ *   pay..."), no appointment option -> Column 4 = 0, Column 5 = Column 3.
+ * - 'removable': payment or appointment within 21 days -> Column 4 = Column 3,
+ *   Column 5 = 0.
+ * - null: no whole-table remission paragraph, or mentions Column 5 -> untrusted.
  */
-function remitsWholeTable(pages: PdfLine[][]): boolean {
+function threeColumnRemission(pages: PdfLine[][]): 'removable' | 'lockdown' | null {
   const text = pages.flatMap((page) => page.map((line) => line.text)).join(' ').replace(/\s+/g, ' ')
-  return /as detailed in the above table will be remitted if within 21 days/i.test(text) && !/Column 5 of the above table/i.test(text)
+  const match = /as detailed in the above table will be remitted if within 21 days/i.exec(text)
+  if (!match || /Column 5 of the above table/i.test(text)) return null
+  const after = text.slice(match.index, match.index + 500)
+  if (
+    /the company complies with its obligation to pay/i.test(after) &&
+    !/administrator|restructuring|liquidator|wound up|winding up/i.test(after)
+  ) {
+    return 'lockdown'
+  }
+  return 'removable'
 }
 
 type TableRead = { kind: 'rows'; rows: DpnRow[]; layout: DpnTableLayout } | { kind: 'unreadable' }
@@ -246,6 +258,7 @@ type TableRead = { kind: 'rows'; rows: DpnRow[]; layout: DpnTableLayout } | { ki
 function readTable(pages: PdfLine[][]): TableRead {
   const rows: DpnRow[] = []
   let header: TableHeader | null = null
+  let remission: 'removable' | 'lockdown' | null = null
   for (const page of pages) {
     // A page without its own "Column N" line (the three-column notice's page 4)
     // keeps the columns of the page before; a page with one sets its own.
@@ -254,6 +267,10 @@ function readTable(pages: PdfLine[][]): TableRead {
       if (found) {
         if (header && found.layout !== header.layout) return { kind: 'unreadable' }
         header = found
+        if (header.layout === 'three_column' && remission === null) {
+          remission = threeColumnRemission(pages)
+          if (!remission) return { kind: 'unreadable' }
+        }
         continue
       }
       if (!header) continue
@@ -266,13 +283,13 @@ function readTable(pages: PdfLine[][]): TableRead {
       const period = PERIOD.exec(periodCells.map((cell) => cell.text).join(' '))
       if (!period) continue
 
-      const row = readRow(period[1], period[2], figureCells, header)
+      const row = readRow(period[1], period[2], figureCells, header, remission)
       if (!row) return { kind: 'unreadable' }
       rows.push(row)
     }
   }
   if (!header || rows.length === 0) return { kind: 'unreadable' }
-  if (header.layout === 'three_column' && !remitsWholeTable(pages)) return { kind: 'unreadable' }
+  if (header.layout === 'three_column' && !remission) return { kind: 'unreadable' }
   return { kind: 'rows', rows, layout: header.layout }
 }
 
@@ -283,6 +300,7 @@ function readRow(
   toText: string,
   cells: PdfCell[],
   { starts, layout }: TableHeader,
+  remission: 'removable' | 'lockdown' | null,
 ): DpnRow | null {
   const periodFrom = parseNoticeDate(fromText)
   const periodTo = parseNoticeDate(toText)
@@ -306,11 +324,17 @@ function readRow(
     amounts[key] = cents
   }
   if (keys.some((key) => amounts[key] === undefined)) return null
-  // No Column 4/5 split: by the notice's remission paragraph, all of Column 3
-  // is removed on payment or appointment within 21 days.
+  // No Column 4/5 split: by the notice's remission paragraph, either all of Column 3
+  // is removed on payment or appointment within 21 days ('removable'), or payment
+  // only ('lockdown', e.g. SGC notices — stays with the director unless paid).
   if (layout === 'three_column') {
-    amounts.column4 = amounts.column3
-    amounts.column5 = 0
+    if (remission === 'lockdown') {
+      amounts.column4 = 0
+      amounts.column5 = amounts.column3
+    } else {
+      amounts.column4 = amounts.column3
+      amounts.column5 = 0
+    }
   }
   return { periodFrom, periodTo, ...(amounts as DpnAmounts) }
 }
@@ -364,7 +388,6 @@ export function parseDirectorPenaltyNotice(pages: PdfLine[][]): DpnParseResult {
   }
 
   const missing = REQUIRED.filter((key) => partial[key] === undefined)
-  if (type === 'sgc') return { kind: 'needs_manual', reason: 'sgc', partial, missing }
   if (missing.length > 0) {
     return { kind: 'needs_manual', reason: 'missing_fields', partial, missing }
   }

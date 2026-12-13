@@ -50,6 +50,22 @@ export function byTaxType(notices: DpnNoticeFigures | null, late: { total: numbe
       lateSinceNil: late[lateKey],
     }
   })
+  const sgcItems = (notices?.items ?? []).filter((n) => n.type === 'sgc')
+  const sgcTotals = notices?.byType.find((b) => b.type === 'sgc')
+  if (sgcItems.length > 0 && sgcTotals) {
+    const held = sgcItems.some((n) => n.proof.status !== 'verified')
+    const cell = (v: number): NoticeCell => (held ? { kind: 'held' } : { kind: 'amount', value: v })
+    const first = [...sgcItems].sort((a, b) => a.deadline.localeCompare(b.deadline))[0]
+    rows.push({
+      key: 'sgc',
+      label: 'Super guarantee charge',
+      unpaid: cell(sgcTotals.unpaid),
+      removable: cell(sgcTotals.removable),
+      stays: cell(sgcTotals.staysWithDirector),
+      deadline: first ? { iso: first.deadline, passed: first.daysLeft < 0 } : null,
+      lateSinceNil: 0,
+    })
+  }
   // Another tax type lodged late (rare): its own row, so the total still equals the card.
   if (late.other) {
     rows.push({ key: 'other', label: 'Other tax types', unpaid: { kind: 'none' }, removable: { kind: 'none' }, stays: { kind: 'none' }, deadline: null, lateSinceNil: late.other })

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { readIcaCsv } from '@/lib/ica/read'
 import { reconcile } from '@/lib/ica/reconcile'
-import { noticeAccountFrom, proveNotice } from '../proof'
+import { noticeAccountFrom, proveNotice, type NoticeAccount } from '../proof'
 import type { DpnRow } from '../types'
 
 /** A notice is used only when proven: its own arithmetic, and Column 2 against the verified ATO account. Synthetic only. */
@@ -76,5 +76,32 @@ describe('proveNotice', () => {
     expect(proveNotice({ type: null, issuedOn: null, acn: null, rows: [], totals: null }, null)).toMatchObject({ status: 'unverified', fieldsMissing: ['type', 'issue date', 'ACN', 'rows'] })
     const r = row('2025-07-01', '2025-09-30', 1, 1, 1, 0)
     expect(proveNotice({ type: 'gst', issuedOn: '2026-10-01', acn: '1', rows: [r], totals: { column2: 1, column3: 2, column4: 1, column5: 0 } }, null).status).toBe('unverified')
+  })
+
+  it('verifies an earlier notice against ATO rows processed on or before its issue date when a later amended BAS exists', () => {
+    const acc: NoticeAccount = {
+      labels: ['Activity statement 002'],
+      byPeriod: new Map([
+        [
+          '2025-06-30|gst',
+          {
+            cents: 11_972_00,
+            rows: ['14-May-26 Amended BAS: - GST 1,183.00', '25-Aug-25 Original BAS: - GST 10,789.00'],
+            entries: [
+              { cents: 1_183_00, processed: '2026-05-14', row: '14-May-26 Amended BAS' },
+              { cents: 10_789_00, processed: '2025-08-25', row: '25-Aug-25 Original BAS' },
+            ],
+          },
+        ],
+      ]),
+    }
+    const janNotice = {
+      type: 'gst' as const,
+      issuedOn: '2026-01-20',
+      acn: '643165851',
+      rows: [row('2025-04-01', '2025-06-30', 10_789_00, 10_789_00, 10_789_00, 0)],
+      totals: { column2: 10_789_00, column3: 10_789_00, column4: 10_789_00, column5: 0 },
+    }
+    expect(proveNotice(janNotice, acc)).toMatchObject({ status: 'verified', badges: ['Notice adds up', 'Matches the ATO account'] })
   })
 })

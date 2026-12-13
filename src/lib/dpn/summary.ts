@@ -147,10 +147,28 @@ export function summariseNotices(views: readonly DpnNoticeView[], todayIso: stri
   for (const group of groups) {
     const byType: DirectorTotals['byType'] = []
     for (const type of TYPE_ORDER) {
-      // Newest first already, so the first of each type is current.
+      // Newest first already. A notice is 'history' only when every period on it
+      // is already covered by a newer notice of the same type for this director.
+      // Earlier notices covering different periods stay 'current' and count once per period.
       const ofType = group.notices.filter((n) => n.type === type)
-      ofType.forEach((n, i) => notices.push({ ...n, standing: i === 0 ? 'current' : 'history' }))
-      if (ofType[0]) byType.push({ type, totals: ofType[0].totals, deadline: ofType[0].deadline })
+      const covered = new Set<string>()
+      const activeRows: DpnRow[] = []
+      const activeDeadlines: string[] = []
+      for (const n of ofType) {
+        const uncovered = n.rows.filter((r) => !covered.has(`${r.periodFrom}|${r.periodTo}`))
+        const standing: Standing = uncovered.length > 0 ? 'current' : 'history'
+        notices.push({ ...n, standing })
+        if (standing === 'current') {
+          activeDeadlines.push(n.deadline)
+          for (const r of uncovered) {
+            covered.add(`${r.periodFrom}|${r.periodTo}`)
+            activeRows.push(r)
+          }
+        }
+      }
+      if (activeRows.length > 0) {
+        byType.push({ type, totals: sumRows(activeRows), deadline: activeDeadlines.sort()[0] })
+      }
     }
     directors.push({
       directorName: group.name,
@@ -207,23 +225,23 @@ const COMMON_HEADINGS = {
   column5: "Unpaid amount of the company's liability not notified on or before the end of 3 months after the due day",
 } as const
 
-const TYPE_HEADINGS: Record<'paygw' | 'gst', { column1: string; column2: string }> = {
+const TYPE_HEADINGS: Record<DpnType, { column1: string; column2: string }> = {
   paygw: { column1: 'Particular withholding period', column2: 'Amount withheld' },
   gst: { column1: 'Particular period', column2: 'Net amount from the latest Business Activity Statement' },
+  sgc: { column1: 'Particular quarter', column2: 'Amount of superannuation guarantee charge less late payment offset (if any)' },
 }
 
 export type DpnColumn = 'column1' | keyof DpnAmounts
 
 /**
  * A column's heading for notices of these types. Columns 1 and 2 differ by
- * type: one type gives its own heading; a mix gives both, "withheld / net
- * amount"; a type whose wording is not known (super guarantee) gives a plain
- * description.
+ * type: one type gives its own heading; a mix gives all distinct headings
+ * separated by " / "; an unknown type gives a plain description.
  */
 export function columnHeading(column: DpnColumn, types: readonly (DpnType | null)[]): string {
   if (column !== 'column1' && column !== 'column2') return COMMON_HEADINGS[column]
   const known = [...new Set(types)]
-  const headings = known.map((t) => (t === 'paygw' || t === 'gst' ? TYPE_HEADINGS[t][column] : null))
+  const headings = known.map((t) => (t && t in TYPE_HEADINGS ? TYPE_HEADINGS[t][column] : null))
   if (headings.length > 0 && headings.every((h) => h !== null)) return headings.join(' / ')
   return column === 'column1' ? 'Period' : 'Amount on the notice'
 }
@@ -242,7 +260,7 @@ export function amountHeadings(types: readonly (DpnType | null)[]): Record<keyof
 export const DPN_TABLE_LEGEND = [
   "Notified on or before the end of 3 months: removed if the company appoints an SBR practitioner, administrator or liquidator, or pays, by the notice's deadline.",
   'Not notified on or before the end of 3 months: stays with the director unless paid.',
-  '"Current" is the most recent notice for that director and type; totals use current notices.',
+  '"Current" includes every notice with periods not superseded by a newer notice for that director and type; totals count each period once.',
 ]
 
 /**

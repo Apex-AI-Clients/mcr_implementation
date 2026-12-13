@@ -123,16 +123,22 @@ export function ClientTable({ clients, mode = 'active' }: ClientTableProps) {
         targets.map((c) =>
           meta
             .request(c.id)
-            .then((r) => r.ok)
-            .catch(() => false),
+            .then(async (r) => {
+              if (r.ok) return { ok: true as const, message: null }
+              const body = (await r.json().catch(() => ({}))) as { error?: string }
+              return { ok: false as const, message: body.error ?? null }
+            })
+            .catch(() => ({ ok: false as const, message: null })),
         ),
       )
-      const failed = results.filter((ok) => !ok).length
-      if (failed > 0) {
+      const failures = results.filter((res) => !res.ok)
+      if (failures.length > 0) {
+        const reason = failures.length === 1 && targets.length === 1 ? failures[0].message : null
         setError(
-          failed === targets.length
-            ? `Could not be ${meta.failed}. Please try again.`
-            : `${failed} of ${targets.length} could not be ${meta.failed}. Please retry.`,
+          reason ??
+            (failures.length === targets.length
+              ? `Could not be ${meta.failed}. Please try again.`
+              : `${failures.length} of ${targets.length} could not be ${meta.failed}. Please retry.`),
         )
       }
       setSelected(new Set())

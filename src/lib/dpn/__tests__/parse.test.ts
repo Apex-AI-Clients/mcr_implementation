@@ -105,16 +105,37 @@ describe('parseDirectorPenaltyNotice — table', () => {
   })
 })
 
-describe('parseDirectorPenaltyNotice — manual entry', () => {
-  it('sends a super guarantee charge notice to manual entry, prefilled', () => {
-    const result = parseDirectorPenaltyNotice(
+describe('parseDirectorPenaltyNotice — super guarantee charge and manual entry', () => {
+  it('parses a five-column super guarantee charge notice automatically', () => {
+    const notice = parsed(
       noticeLines({ noticeFor: 'superannuation guarantee charge', subtitle: 'Superannuation guarantee charge amounts' }),
     )
-    expect(result.kind).toBe('needs_manual')
-    if (result.kind !== 'needs_manual') return
-    expect(result.reason).toBe('sgc')
-    expect(result.partial.type).toBe('sgc')
-    expect(result.partial.reference).toBe(SYNTHETIC.reference)
+    expect(notice.type).toBe('sgc')
+    expect(notice.reference).toBe(SYNTHETIC.reference)
+    expect(notice.totals).toEqual(EXPECTED_TOTALS)
+  })
+
+  it('parses a three-column lockdown SGC notice with Column 4 = 0 and Column 5 = Column 3', () => {
+    const lines = noticeLines({
+      noticeFor: 'Superannuation Guarantee charge',
+      subtitle: 'Superannuation guarantee charge amounts',
+      threeColumn: true,
+    })
+    // Replace the page-4 remission line with ATO's lockdown SGC payment-only wording.
+    lines[3] = lines[3].map((line) =>
+      line.text.includes('will be remitted if within 21 days')
+        ? {
+            ...line,
+            text: 'will be remitted if within 21 days after the date of this notice the company complies with its obligation to pay the unpaid amount to the Commissioner.',
+            cells: [{ ...line.cells[0], text: 'will be remitted if within 21 days after the date of this notice the company complies with its obligation to pay the unpaid amount to the Commissioner.' }],
+          }
+        : line,
+    )
+    const notice = parsed(lines)
+    expect(notice.type).toBe('sgc')
+    expect(notice.tableLayout).toBe('three_column')
+    expect(notice.totals.column4).toBe(0)
+    expect(notice.totals.column5).toBe(THREE_COLUMN_TOTALS.column3)
   })
 
   it('names the missing fields', () => {

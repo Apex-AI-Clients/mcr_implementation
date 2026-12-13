@@ -197,6 +197,14 @@ describe('DELETE — permanent, from the Archive only', () => {
     expect(storageRemove).not.toHaveBeenCalled()
   })
 
+  it('allows permanent deletion of an archived CVL-only file even if cvl_cases.removed_at was left null', async () => {
+    const { remove, storageRemove } = mockDb({ id: 'cl_1', archived_at: '2026-12-08T21:09:58Z', workflow: 'cvl' } as never, [], true)
+    const res = await DELETE(new NextRequest('http://localhost/api/admin/clients/cl_1', { method: 'DELETE' }), PARAMS)
+    expect(res.status).toBe(200)
+    expect(storageRemove).toHaveBeenCalled()
+    expect(remove).toHaveBeenCalled()
+  })
+
   it('refuses a file still on the client list, and destroys nothing', async () => {
     const { remove, storageRemove, deleteUser } = mockDb({
       id: 'cl_1',

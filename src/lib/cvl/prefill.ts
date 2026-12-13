@@ -3,9 +3,9 @@ import type { FieldValue, FormCode, TableRow } from '@/lib/forms/types'
 import { formatDob, formatExtractDate } from '@/lib/asic/dates'
 import type { AsicSectionPages } from '@/lib/asic/readUpload'
 import type { Meaning } from '@/lib/printed/meanings'
-import { formVersion, signatureDateKeys, TABLE_DATED_KEY } from '@/lib/forms/registry'
+import { signatureDateKeys, TABLE_DATED_KEY } from '@/lib/forms/registry'
 import { splitAddress } from './address'
-import { isDateKind, UNSURE } from '@/lib/forms/unsure'
+import { B24_DATE_KEYS, UNSURE } from '@/lib/forms/unsure'
 import type { BalanceSheetFigure, CvlContext } from './context'
 import { PLACEMENTS, missingSettings, type PlacementKey, type PlacementTarget } from './settings'
 import { TOTALS_HELD_BACK } from '@/lib/ica/status'
@@ -352,6 +352,14 @@ function candidates509(ctx: CvlContext): Candidate[] {
 }
 
 function prefill509(ctx: CvlContext, out: Prefill) {
+  // Row 1(d), "Cash at bank", both columns: Part A's Table A4, added up as saved (9 Dec 2026).
+  if (ctx.a4CashAtBank) {
+    const source: AmountSource = {
+      from: ['Form 507 Part A, Table A4: Cash at bank added up, as saved.', 'Change it here if the valuation or realisable value differs.'],
+    }
+    put(out, 'd_val', ctx.a4CashAtBank.valuation, source)
+    put(out, 'd_erv', ctx.a4CashAtBank.realisable, source)
+  }
   // Row 6, "Creditors (unsecured) amount claimed", both columns: Part A's
   // Table A7 "Amount owing", added up as saved (Nov 2026).
   if (ctx.a7Total !== null && ctx.a7Total !== undefined) {
@@ -405,10 +413,7 @@ function prefillPartA(ctx: CvlContext, out: Prefill) {
   put(out, 'ea_state', ea.state, from('State/Territory'))
   put(out, 'ea_postcode', ea.postcode, from('Postcode'))
   settingsWarnings(out, ctx)
-  out.fields.ea_role = {
-    value: 'cvl_liquidator',
-    source: { from: ['Please tick appropriate box.', 'A CVL: Liquidator – creditors’ voluntary winding up – s497(4) 507D.'] },
-  }
+  // Please tick appropriate box: left blank by default (9 Dec 2026: 507D should not be pre-ticked).
 
   putCompany(out, ctx, 'company_name', 'company_acn')
   const trust = ctx.company?.trustName?.trim()
@@ -518,31 +523,18 @@ function putDefaultYes(code: FormCode, out: Prefill) {
 }
 
 /**
- * Every date that is not pre-filled starts at "Unsure" (Gabby, 24 Nov 2026 for B24; the user,
- * 27 Nov 2026 for every date on every form): the boxes, and the date cells of the appendix tables'
- * pre-filled rows. A date pre-filled (the ASIC extract, the client file) keeps its date; the
- * signature dates and 507A's report date, filled from Form 509's "Date to which summary is made
- * up" (A10 left for its signer), wait for it as before. Staff can switch any date to "Unsure" or
- * to a date.
+ * Only Part B's B24 dates start at "Unsure" (Gabby, 24 Nov 2026; re-confirmed 9 Dec 2026).
+ * Every other date on Form 509, Part A and Part B starts blank unless pre-filled from ASIC
+ * or Form 509's summary date.
  */
 const UNSURE_SOURCE: AmountSource = { from: ['Printed as "Unsure" until the date is known.', 'Switch to "Enter a date" to type it.'] }
 
 function putUnsureDates(code: FormCode, out: Prefill) {
-  const { map } = formVersion(code)
-  // Signature dates are written at signing (A10 by whoever completes it, 18 Nov 2026): never
-  // "Unsure" to start with, though staff can choose it.
-  const from509 = new Set([...signatureDateKeys(code), ...(SAME_DATE_KEYS[code] ?? [])])
-  for (const f of map.fields) {
-    if (f.handwritten || !isDateKind(f) || from509.has(f.key)) continue
-    out.fields[f.key] ??= { value: UNSURE, source: UNSURE_SOURCE }
-  }
-  for (const t of map.tables) {
-    const dates = t.columns.filter((c) => c.type === 'date').map((c) => c.key)
-    for (const r of out.tables[t.id] ?? []) for (const key of dates) if (isBlankValue(r.row[key])) r.row[key] = UNSURE
+  if (code !== '507b') return
+  for (const key of B24_DATE_KEYS) {
+    out.fields[key] ??= { value: UNSURE, source: UNSURE_SOURCE }
   }
 }
-
-const isBlankValue = (v: FieldValue | undefined) => v === null || v === undefined || (typeof v === 'string' && v.trim() === '')
 
 /**
  * Every date beside a signature (Nov 2026): Form 509's "Date signed", A9,

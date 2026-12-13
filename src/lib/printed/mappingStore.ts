@@ -156,13 +156,17 @@ export async function saveMapping(
     }),
   )
   if (insertError) throw new Error(`Could not save the mapping: ${insertError.message}`)
-  if (changes.length) {
-    const { error } = await supabase
-      .from('client_line_mapping_changes')
-      .insert(changes.map((c) => ({ client_id: clientId, ...c, changed_by: by, changed_at: at })))
-    if (error) console.error('[line-mapping] could not log the changes:', error.message)
-  }
-  await storeStaffDecisions(supabase, clientId, by, next, answered.map((m) => m.key), comparison)
+  await Promise.all([
+    changes.length
+      ? supabase
+          .from('client_line_mapping_changes')
+          .insert(changes.map((c) => ({ client_id: clientId, ...c, changed_by: by, changed_at: at })))
+          .then(({ error }) => {
+            if (error) console.error('[line-mapping] could not log the changes:', error.message)
+          })
+      : Promise.resolve(),
+    storeStaffDecisions(supabase, clientId, by, next, answered.map((m) => m.key), comparison),
+  ])
   return next
 }
 
@@ -260,7 +264,8 @@ async function legacyAutoMapping(
 ): Promise<EffectiveMapping> {
   const { comparison } = loaded
   const isAuto = (e: MappingEntry) => e.confirmedBy === AUTO_BY && !!e.autoRule
-  const staff = stored.filter((e) => !isAuto(e))
+  const rowKeys = new Set(comparison.tables.flatMap((t) => t.rows.filter((r) => r.style !== 'heading').map((r) => r.key)))
+  const staff = stored.filter((e) => !isAuto(e) && (e.nonePrinted || rowKeys.has(e.rowKey)))
   const kept = stored.filter(isAuto)
   const { entries, possible, replaced } = autoMapping(comparison, staff, names, { staleBefore: await readerReleasedAt(supabase) })
   if (replaced.length === 0 && sameChoices(kept, entries)) return { mapping: [...staff, ...kept], possible }
@@ -602,10 +607,13 @@ async function applyDecisions(
   rulesSince: string | null = null,
 ): Promise<EffectiveMapping> {
   const isAuto = (e: MappingEntry) => e.confirmedBy === AUTO_BY && !!e.autoRule
-  const staff = stored.filter((e) => !isAuto(e))
+  const rawStaff = stored.filter((e) => !isAuto(e))
   const kept = stored.filter(isAuto)
   const documentIds = comparisonDocumentIds(comparison)
   const rowKeys = new Set(comparison.tables.flatMap((t) => t.rows.filter((r) => r.style !== 'heading').map((r) => r.key)))
+  // If every line staff confirmed for a figure has disappeared (e.g. files replaced with a new client's statements),
+  // reopen that figure for auto-mapping instead of holding it blank forever. Explicit "not printed" stays as chosen.
+  const staff = rawStaff.filter((e) => e.nonePrinted || rowKeys.has(e.rowKey))
   const staffMeanings = new Set(staff.map((e) => e.meaning))
   // Staff answers' notes ("now matched…") and every meaning's rule reading, on the figures as printed now.
   // No staff answer is switched on a release (staleBefore null): a release never re-decides.

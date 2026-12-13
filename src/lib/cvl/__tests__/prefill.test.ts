@@ -64,7 +64,7 @@ describe('Form 509', () => {
     expect(amounts).toEqual([])
     // What is filled: the company (ASIC extract), the lodgement details (CVL settings) and the signer.
     expect(Object.keys(p.fields).sort()).toEqual(
-      ['capacity', 'company_acn', 'company_name', 'contact_name', 'email', 'entity_name', 'phone', 'postal_1', 'postal_2', 'signer_name', 'summary_date'].sort(),
+      ['capacity', 'company_acn', 'company_name', 'contact_name', 'email', 'entity_name', 'phone', 'postal_1', 'postal_2', 'signer_name'].sort(),
     )
   })
 
@@ -84,8 +84,8 @@ describe('Form 509', () => {
     expect(p.fields.entity_name?.source.from.join(' ')).toMatch(/Form 509 lodgement details/)
     // The liquidator and MCR company settings are not Form 509's: no warning about them here.
     expect(p.warnings.join(' ')).not.toMatch(/Not set yet in CVL settings/)
-    // Every date not pre-filled starts "Unsure" (27 Nov 2026).
-    expect(p.fields.summary_date?.value).toBe('Unsure')
+    // Non-B24 dates stay blank until typed (9 Dec 2026).
+    expect(p.fields.summary_date).toBeUndefined()
   })
 
   it('uses the lodgement details as changed on the settings page, and their starting values again once cleared', () => {
@@ -144,9 +144,9 @@ describe('Form 509', () => {
 })
 
 describe('Part A', () => {
-  it('ticks the CVL appointment and fills the company from the ASIC extract, with a link to its page', () => {
+  it('leaves the appointment tick boxes blank and fills the company from the ASIC extract, with a link to its page', () => {
     const p = prefillForm('507a', 'company', context())
-    expect(value(p, 'ea_role')).toBe('cvl_liquidator')
+    expect(p.fields.ea_role).toBeUndefined()
     expect(value(p, 'company_name')).toBe('Example Trading Pty Ltd')
     expect(value(p, 'a3_registered_suburb')).toBe('North Melbourne')
     expect(value(p, 'a3_principal_postcode')).toBe('2000')
@@ -202,7 +202,7 @@ describe('Part A', () => {
     const ctx = context({ asicExtract: null })
     ctx.company!.registrationDate = null
     const p = prefillForm('507a', 'company', ctx)
-    expect(p.fields.a3_commenced?.value).toBe('Unsure')
+    expect(p.fields.a3_commenced).toBeUndefined()
     expect(p.notes.a3_commenced).toBe('Upload the ASIC extract again to fill (the company’s registration date).')
   })
 
@@ -264,7 +264,7 @@ describe('Part B', () => {
     expect(value(p, 'b10_date')).toBe('2014-06-12')
     expect(p.fields.b10_date.source.from[0]).toBe('From the ASIC extract: registration date')
     const noDate = prefillForm('507b', 'director:1', { ...context(), company: { ...context().company!, registrationDate: null } })
-    expect(noDate.fields.b10_date?.value).toBe('Unsure')
+    expect(noDate.fields.b10_date).toBeUndefined()
     expect(noDate.notes.b10_date).toBe('The kept ASIC extract has no registration date.')
     expect(p.fields.b24_name).toBeUndefined()
     expect(p.fields.b24_phone).toBeUndefined()
@@ -284,10 +284,10 @@ describe('Part B', () => {
     expect(none.notes.b1_street).toBe('The kept ASIC extract has no address for this director: type it in.')
   })
 
-  it('starts every date not pre-filled at "Unsure", never a signature date (27 Nov 2026)', () => {
+  it('leaves non-B24 dates blank unless pre-filled from ASIC (9 Dec 2026)', () => {
     const p = prefillForm('507b', 'director:1', context())
-    // Not pre-filled: "Unsure".
-    for (const key of ['b11_date', 'b13_start', 'b15_date', 'b19_date_lent', 'b23_first_payment']) expect(value(p, key), key).toBe('Unsure')
+    // Not pre-filled and not B24: blank.
+    for (const key of ['b11_date', 'b13_start', 'b15_date', 'b19_date_lent', 'b23_first_payment']) expect(p.fields[key], key).toBeUndefined()
     // Pre-filled from the ASIC extract: the date.
     expect(value(p, 'b10_date')).toBe('2014-06-12')
     // A signature date waits for Form 509's summary date; A10 is left for its signer.

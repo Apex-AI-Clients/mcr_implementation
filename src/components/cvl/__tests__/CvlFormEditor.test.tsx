@@ -177,7 +177,7 @@ describe('CvlFormEditor', () => {
     expect(within(b6).getByLabelText('Provider name')).toBeTruthy()
   })
 
-  it('asks Part A’s appointment as tick boxes in the form’s words, any number ticked, 507D ticked to start', async () => {
+  it('asks Part A’s appointment as tick boxes in the form’s words, none ticked to start', async () => {
     const user = userEvent.setup({ delay: null })
     const fetchMock = stubFetch()
     const map = formVersion('507a').map
@@ -188,8 +188,9 @@ describe('CvlFormEditor', () => {
     const group = screen.getByRole('group', { name: /Please tick appropriate box/ })
     const boxes = within(group).getAllByRole('checkbox') as HTMLInputElement[]
     expect(boxes).toHaveLength(6)
-    expect(boxes.filter((b) => b.checked).map((b) => b.closest('label')?.textContent)).toEqual(['Liquidator – creditors’ voluntary winding up – s497(4) 507D'])
+    expect(boxes.filter((b) => b.checked)).toHaveLength(0)
     await user.click(within(group).getByLabelText('Liquidator/Provisional Liquidator appointed by the court - s475(1) 507C'))
+    await user.click(within(group).getByLabelText('Liquidator – creditors’ voluntary winding up – s497(4) 507D'))
     expect(boxes.filter((b) => b.checked)).toHaveLength(2)
     await user.click(screen.getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(fetchMock.mock.calls.some(([, i]) => i?.method === 'PUT')).toBe(true))
@@ -739,10 +740,10 @@ describe('CvlFormEditor — signature dates', () => {
     renderForm('509')
     // A DD/MM/YYYY text box on any computer (24 Nov 2026), not the browser's own date box.
     expect(input('date_signed').type).toBe('text')
-    // The summary date starts "Unsure" (27 Nov 2026): Date signed stays empty, waiting for a date.
-    expect(document.getElementById('f-summary_date')).toBeNull()
+    // Summary date is a plain blank date input (9 Dec 2026: no "Unsure" toggle on Form 509).
+    expect(document.getElementById('f-summary_date-mode')).toBeNull()
+    expect(input('summary_date').value).toBe('')
     expect(input('date_signed').value).toBe('')
-    fireEvent.click(document.getElementById('f-summary_date-mode')!.querySelectorAll('input')[1])
     fireEvent.change(input('summary_date'), { target: { value: '2026-11-14' } })
     expect(input('date_signed').value).toBe('14/11/2026')
     fireEvent.change(input('date_signed'), { target: { value: '2026-11-20' } })

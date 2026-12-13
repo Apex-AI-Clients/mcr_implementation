@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { isUnsure } from '@/lib/forms/unsure'
+import { isB24DateKey, isDateKind, isUnsure } from '@/lib/forms/unsure'
 import { datedTables, formVersion, handwrittenKeys, tableDateKey } from '@/lib/forms/registry'
 import type { FieldValue, FormCode, FormData, FormMap, TableRow } from '@/lib/forms/types'
 import type { Prefill } from './prefill'
@@ -45,12 +45,26 @@ export function entryState(map: FormMap, prefill: Prefill, draft: (DraftAnswers 
     else if (pre) fields[f.key] = pre.value
     else fields[f.key] = f.type === 'yesno' ? 'no' : null
     if (f.type === 'yesno' && isBlank(fields[f.key])) fields[f.key] = 'no'
+    // Clear legacy "Unsure" values saved on non-B24 dates before 9 Dec 2026.
+    if (isDateKind(f) && !isB24DateKey(f.key) && isUnsure(fields[f.key])) fields[f.key] = null
+    // Clear legacy auto-ticked 507D role on drafts where staff never edited ea_role (9 Dec 2026).
+    if (f.key === 'ea_role' && !edited.has('ea_role') && fields[f.key] === 'cvl_liquidator') fields[f.key] = null
   }
   const tables: Record<string, TableRow[]> = {}
   for (const t of map.tables) {
     const saved = draft?.tables[t.id]
     const pre = prefill.tables[t.id]
-    tables[t.id] = saved && (edited.has(`table:${t.id}`) || !pre?.length) ? saved : (pre ?? []).map((r) => r.row)
+    const rawRows = saved && (edited.has(`table:${t.id}`) || !pre?.length) ? saved : (pre ?? []).map((r) => r.row)
+    const dateCols = t.columns.filter((c) => c.type === 'date').map((c) => c.key)
+    tables[t.id] =
+      dateCols.length === 0
+        ? rawRows
+        : rawRows.map((r) => {
+            if (!dateCols.some((k) => isUnsure(r[k]))) return r
+            const cleaned: TableRow = { ...r }
+            for (const k of dateCols) if (isUnsure(cleaned[k])) cleaned[k] = null
+            return cleaned
+          })
   }
   // Each table page's date follows the pre-fill (Form 509's summary date)
   // like any box, unless staff changed it.
@@ -58,7 +72,8 @@ export function entryState(map: FormMap, prefill: Prefill, draft: (DraftAnswers 
   for (const id of datedTables(map)) {
     const pre = (prefill.signedDates?.[id]?.value as string | undefined) ?? null
     const saved = draft?.signedDates?.[id] ?? null
-    signedDates[id] = saved && (edited.has(tableDateKey(id)) || !pre) ? saved : pre
+    const picked = saved && (edited.has(tableDateKey(id)) || !pre) ? saved : pre
+    signedDates[id] = picked && isUnsure(picked) ? null : picked
   }
   return {
     fields,
@@ -71,6 +86,53 @@ export function entryState(map: FormMap, prefill: Prefill, draft: (DraftAnswers 
   }
 }
 
+function parseMoneyCell(value: FieldValue | undefined): number {
+  if (typeof value === 'number') return value
+  if (typeof value === 'string' && value.trim() !== '') return Number(value.replace(/[$,\s]/g, ''))
+  return NaN
+}
+
+const BANK_ROW_RE = /\b(bank|cash|cheque|checking|savings|bsb|a\/c|account|cba|commbank|commonwealth|nab|anz|westpac|macquarie|bendigo|suncorp|st\.?\s*george|boq|ing)\b/i
+
+export interface A4CashAtBank {
+  valuation: number
+  realisable: number
+}
+
+/**
+ * Part A's Table A4 as saved: Cash at bank totals for Form 509's 1(d) (9 Dec 2026).
+ * Uses Estimated asset value -> Valuation and Net realisable value -> Estimated realisable value
+ * (falling back to the other column when only one is filled). When Table A4 mixes bank rows
+ * with other assets, only bank/cash rows count; otherwise all rows with amounts count.
+ */
+export function savedA4CashAtBank(drafts: readonly { form_code: string; subject: string; answers: unknown }[]): A4CashAtBank | null {
+  const row = drafts.find((d) => d.form_code === '507a' && d.subject === 'company')
+  const rows = row ? readDraft(row.answers)?.tables.A4 ?? [] : []
+  const items = rows
+    .map((r) => {
+      const est = parseMoneyCell(r.estimated_value)
+      const net = parseMoneyCell(r.net_realisable)
+      const hasEst = Number.isFinite(est)
+      const hasNet = Number.isFinite(net)
+      if (!hasEst && !hasNet) return null
+      const text = `${String(r.description ?? '')} ${String(r.location ?? '')}`
+      return {
+        isBank: BANK_ROW_RE.test(text),
+        valuation: hasEst ? est : net,
+        realisable: hasNet ? net : est,
+      }
+    })
+    .filter((item): item is NonNullable<typeof item> => item !== null)
+  if (items.length === 0) return null
+  const bankItems = items.filter((item) => item.isBank)
+  const chosen = bankItems.length > 0 ? bankItems : items
+  const round = (n: number) => Math.round(n * 100) / 100
+  return {
+    valuation: round(chosen.reduce((sum, item) => sum + item.valuation, 0)),
+    realisable: round(chosen.reduce((sum, item) => sum + item.realisable, 0)),
+  }
+}
+
 /**
  * Part A's Table A7 as saved: the total of its "Amount owing" column, for Form
  * 509's row 6 (Nov 2026). Null when Part A has no A7 row with an amount.
@@ -78,9 +140,7 @@ export function entryState(map: FormMap, prefill: Prefill, draft: (DraftAnswers 
 export function savedA7Total(drafts: readonly { form_code: string; subject: string; answers: unknown }[]): number | null {
   const row = drafts.find((d) => d.form_code === '507a' && d.subject === 'company')
   const rows = row ? readDraft(row.answers)?.tables.A7 ?? [] : []
-  const amounts = rows
-    .map((r) => (typeof r.amount === 'number' ? r.amount : typeof r.amount === 'string' ? Number(r.amount.replace(/[$,\s]/g, '')) : NaN))
-    .filter((n) => Number.isFinite(n))
+  const amounts = rows.map((r) => parseMoneyCell(r.amount)).filter((n) => Number.isFinite(n))
   if (amounts.length === 0) return null
   return Math.round(amounts.reduce((a, b) => a + b, 0) * 100) / 100
 }

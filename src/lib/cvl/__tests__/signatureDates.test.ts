@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { prefillForm } from '../prefill'
-import { entryState, savedA7Total, savedSummaryDate, toFormData } from '../drafts'
+import { entryState, savedA4CashAtBank, savedA7Total, savedSummaryDate, toFormData } from '../drafts'
 import { jobFor } from '../generate'
 import { formVersion, tableDateKey } from '@/lib/forms/registry'
 import { context } from './fixtures'
@@ -212,6 +212,47 @@ describe('Form 509 row 6 — Part A Table A7 "Amount owing", added up (Nov 2026)
     const saved = { fields: { r6_val: 90_000, r6: 90_000 }, tables: {}, signedBy: null, editedKeys: ['r6_val', 'r6'] }
     const s = entryState(map, prefillForm('509', 'company', { ...context(), a7Total: 100_000 }), saved)
     expect([s.fields.r6_val, s.fields.r6]).toEqual([90_000, 90_000])
+  })
+})
+
+describe('Form 509 row 1(d) Cash at bank — Part A Table A4 (Dec 2026)', () => {
+  const partA4 = (rows: Record<string, unknown>[]) => ({
+    form_code: '507a',
+    subject: 'company',
+    form_version: '20220801',
+    answers: { fields: {}, tables: { A4: rows } },
+    edited_keys: ['table:A4'],
+  })
+
+  it('adds up Estimated asset value and Net realisable value, falling back when only one is entered', () => {
+    expect(savedA4CashAtBank([partA4([{ description: 'Cash at bank', estimated_value: 1_000 }])])).toEqual({ valuation: 1_000, realisable: 1_000 })
+    expect(savedA4CashAtBank([partA4([{ description: 'Cash at bank', net_realisable: '$2,500.50' }])])).toEqual({ valuation: 2_500.5, realisable: 2_500.5 })
+    expect(savedA4CashAtBank([partA4([{ estimated_value: 1_000, net_realisable: 850 }])])).toEqual({ valuation: 1_000, realisable: 850 })
+    expect(savedA4CashAtBank([partA4([{ description: 'Empty row' }])])).toBeNull()
+    expect(savedA4CashAtBank([])).toBeNull()
+  })
+
+  it('counts only bank/cash rows when Table A4 mixes bank accounts with other assets', () => {
+    const drafts = [
+      partA4([
+        { description: 'Business cheque account', location: 'NAB BSB 082-000', estimated_value: 1_000, net_realisable: 1_000 },
+        { description: 'Utility vehicle', location: '5 Demo Lane', estimated_value: 24_000, security_value: 18_500, net_realisable: 5_500 },
+      ]),
+    ]
+    expect(savedA4CashAtBank(drafts)).toEqual({ valuation: 1_000, realisable: 1_000 })
+  })
+
+  it('fills both columns of row 1(d) on Form 509, and keeps manual overrides', () => {
+    const drafts = [partA4([{ description: 'Cash at bank', estimated_value: 1_000, net_realisable: 1_000 }])]
+    const job = jobFor(context(), drafts, '509', 'company')
+    expect(job.answers.fields.d_val).toBe(1_000)
+    expect(job.answers.fields.d_erv).toBe(1_000)
+    expect(job.prefill.fields.d_val.source.from[0]).toContain('Table A4')
+
+    const map = formVersion('509').map
+    const saved = { fields: { d_val: 750, d_erv: 750 }, tables: {}, signedBy: null, editedKeys: ['d_val', 'd_erv'] }
+    const s = entryState(map, prefillForm('509', 'company', { ...context(), a4CashAtBank: { valuation: 1_000, realisable: 1_000 } }), saved)
+    expect([s.fields.d_val, s.fields.d_erv]).toEqual([750, 750])
   })
 })
 

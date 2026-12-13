@@ -116,12 +116,13 @@ export async function POST(req: NextRequest) {
     ].filter(Boolean) as string[]
     let archivedClients = 0
     if (clientIds.length > 0) {
+      const archive = archiveUpdate('lead_deleted', by)
       const { data: archived, error: archiveError } = await supabase
         .from('clients')
-        .update(archiveUpdate('lead_deleted', by))
+        .update(archive)
         .in('id', clientIds)
         .is('archived_at', null)
-        .select('id')
+        .select('id, workflow')
       if (archiveError) {
         // The leads are gone either way. Their files stay on the client list,
         // which is how it worked before the Archive, and can be archived by hand.
@@ -129,6 +130,16 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ deleted, archivedClients: 0, archiveFailed: true })
       }
       archivedClients = archived?.length ?? 0
+      // Mark archived CVL-only cases removed too so they leave the active CVL list and can be deleted permanently.
+      const cvlClientIds = (archived ?? []).filter((c) => c.workflow === 'cvl').map((c) => c.id)
+      if (cvlClientIds.length > 0) {
+        const { error: cvlError } = await supabase
+          .from('cvl_cases')
+          .update({ removed_at: archive.archived_at, removed_by: by })
+          .in('client_id', cvlClientIds)
+          .is('removed_at', null)
+        if (cvlError) console.error('[POST /api/admin/leads/delete] cvl_cases remove failed:', cvlError.message)
+      }
     }
     // Fewer rows than ids means somebody else got there first. Not an error —
     // the caller wanted them gone and they are gone — but worth the log line.
